@@ -1,0 +1,22 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Environment & Secrets
+.env
+.env.local
+
+# Node / Next.js
+node_modules/
+apps/web/.next/
+apps/web/out/
+
+# Local workspaces & logs
+workspaces/
+logs/
+*.log
