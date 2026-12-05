@@ -33,6 +33,8 @@ const NAV_ITEMS = [
   { href: "/agents", ar: "الوكلاء الرقميون", en: "Digital Agents", icon: Bot },
   { href: "/studio", ar: "استوديو الوكيل", en: "Agent Studio", icon: Sliders },
   { href: "/organization", ar: "الهيكل التنظيمي", en: "Organization", icon: Building2 },
+  { href: "/companies", ar: "الشركات الافتراضية", en: "Virtual Companies", icon: Building2 },
+  { href: "/foundry", ar: "مسبك المنتجات", en: "Product Foundry", icon: Sparkles },
   { href: "/skills", ar: "المهارات", en: "Skills", icon: Sparkles },
   { href: "/memory", ar: "الذاكرة والمعرفة", en: "Memory & Knowledge", icon: Brain },
   { href: "/collaboration", ar: "التعاون والتفويض", en: "Collaboration", icon: GitBranch },

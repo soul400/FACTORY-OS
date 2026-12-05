@@ -1,0 +1,16 @@
+{
+  "slug": "content-studio",
+  "name": "Content Studio Factory",
+  "factory_type": "custom_media",
+  "version": "0.1.0",
+  "description": "Example 4th custom factory registered dynamically via Factory SDK without modifying core.",
+  "required_capabilities": ["Read", "Analyze", "WriteWorkspace"],
+  "agent_roles": ["Content Strategist", "Editor", "QA Reviewer"],
+  "workflows": [
+    {"name": "article_pipeline", "steps": ["research", "draft", "review"]}
+  ],
+  "permission_policies": {
+    "default": ["Read", "Analyze", "WriteWorkspace"],
+    "requires_approval": ["Publish"]
+  }
+}

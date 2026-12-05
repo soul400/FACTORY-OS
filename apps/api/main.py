@@ -24,7 +24,10 @@ from infrastructure.database.models import (
 from infrastructure.database.session import get_db
 
 from apps.api.routers.agents_v1 import router as agents_v1_router
+from apps.api.routers.companies_v1 import router as companies_v1_router
 from apps.api.routers.evaluations_v1 import router as evaluations_v1_router
+from apps.api.routers.factories_v1 import router as factories_v1_router
+from apps.api.routers.foundry_v1 import router as foundry_v1_router
 from apps.api.routers.governance_v1 import router as governance_v1_router
 from apps.api.routers.memory_v1 import router as memory_v1_router
 from apps.api.routers.orchestration_v1 import router as orchestration_v1_router
@@ -32,7 +35,7 @@ from apps.api.routers.organizations_v1 import router as organizations_v1_router
 from apps.api.routers.skills_v1 import router as skills_v1_router
 
 settings = get_settings()
-app = FastAPI(title="FACTORY OS API", version="0.5.0")
+app = FastAPI(title="FACTORY OS API", version="0.8.0")
 
 app.include_router(agents_v1_router)
 app.include_router(organizations_v1_router)
@@ -41,6 +44,9 @@ app.include_router(memory_v1_router)
 app.include_router(orchestration_v1_router)
 app.include_router(governance_v1_router)
 app.include_router(evaluations_v1_router)
+app.include_router(companies_v1_router)
+app.include_router(foundry_v1_router)
+app.include_router(factories_v1_router)
 
 app.add_middleware(
     CORSMiddleware,

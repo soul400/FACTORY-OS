@@ -476,3 +476,96 @@ class EvaluationResult(Base):
     evidence: Mapped[str] = mapped_column(Text, nullable=False, default="")
     notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class VirtualCompany(Base):
+    __tablename__ = "virtual_companies"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String(200), unique=True, nullable=False)
+    industry: Mapped[str] = mapped_column(String(120), nullable=False, default="technology")
+    mission: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    organization_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    executive_agent_id: Mapped[str | None] = mapped_column(ForeignKey("agents.id", ondelete="SET NULL"))
+    status: Mapped[str] = mapped_column(String(40), nullable=False, default="Active")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class CompanyObjective(Base):
+    __tablename__ = "company_objectives"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("virtual_companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    department_id: Mapped[str | None] = mapped_column(ForeignKey("departments.id", ondelete="SET NULL"))
+    title: Mapped[str] = mapped_column(String(250), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(40), nullable=False, default="Active")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class CompanyKPI(Base):
+    __tablename__ = "company_kpis"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("virtual_companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    objective_id: Mapped[str | None] = mapped_column(ForeignKey("company_objectives.id", ondelete="SET NULL"))
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    target_value: Mapped[float] = mapped_column(Float, nullable=False, default=100.0)
+    current_value: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    unit: Mapped[str] = mapped_column(String(40), nullable=False, default="%")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class CompanyWorkflow(Base):
+    __tablename__ = "company_workflows"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey("virtual_companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    steps: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    status: Mapped[str] = mapped_column(String(40), nullable=False, default="Ready")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class ProductProject(Base):
+    __tablename__ = "product_projects"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    slug: Mapped[str] = mapped_column(String(150), unique=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    idea_summary: Mapped[str] = mapped_column(Text, nullable=False)
+    current_stage: Mapped[str] = mapped_column(String(60), nullable=False, default="idea_intake")
+    workspace_path: Mapped[str] = mapped_column(String(500), nullable=False)
+    git_initialized: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    status: Mapped[str] = mapped_column(String(40), nullable=False, default="Active")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class ProjectArtifact(Base):
+    __tablename__ = "project_artifacts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("product_projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    stage: Mapped[str] = mapped_column(String(60), nullable=False)
+    artifact_type: Mapped[str] = mapped_column(String(60), nullable=False, default="markdown")
+    title: Mapped[str] = mapped_column(String(250), nullable=False)
+    file_path: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    content: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    created_by_agent_id: Mapped[str | None] = mapped_column(ForeignKey("agents.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class ProjectRelease(Base):
+    __tablename__ = "project_releases"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("product_projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    version: Mapped[str] = mapped_column(String(40), nullable=False, default="0.1.0")
+    release_notes: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    test_evidence: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    security_status: Mapped[str] = mapped_column(String(40), nullable=False, default="reviewed")
+    approval_status: Mapped[str] = mapped_column(String(40), nullable=False, default="Pending")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

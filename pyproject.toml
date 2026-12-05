@@ -27,5 +27,5 @@ testpaths = ["tests"]
 asyncio_mode = "auto"
 
 [tool.setuptools.packages.find]
-include = ["core*", "apps*", "infrastructure*"]
+include = ["core*", "apps*", "infrastructure*", "factories*"]
 

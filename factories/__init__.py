@@ -1,0 +1,1 @@
+"""Virtual Company Factory module."""
