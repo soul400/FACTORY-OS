@@ -1,7 +1,7 @@
 """API v1 router for Organization Engine."""
 
 from typing import Any
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -14,10 +14,16 @@ from core.organizations.service import (
     create_team,
     get_org_chart,
 )
-from infrastructure.database.models import OrgAssignmentHistory, Organization
+from infrastructure.database.models import OrgAssignmentHistory, Organization, VirtualCompany
 from infrastructure.database.session import get_db
 
-router = APIRouter(prefix="/api/v1/organizations", tags=["organizations-v1"])
+def legacy_organization_only(request: Request, db: Session = Depends(get_db)):
+    oid = request.path_params.get("org_id")
+    if oid and db.query(VirtualCompany).filter_by(organization_id=oid, managed=True).first():
+        raise HTTPException(404, "Legacy organization not found")
+
+
+router = APIRouter(prefix="/api/v1/organizations", tags=["organizations-v1"], dependencies=[Depends(legacy_organization_only)])
 
 
 class OrgCreate(BaseModel):
@@ -59,7 +65,7 @@ class ReportingCreate(BaseModel):
 
 @router.get("")
 def list_organizations(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
-    orgs = db.query(Organization).order_by(Organization.created_at.desc()).all()
+    orgs = db.query(Organization).filter(~Organization.id.in_(db.query(VirtualCompany.organization_id).filter_by(managed=True))).order_by(Organization.created_at.desc()).all()
     return [
         {
             "id": o.id,

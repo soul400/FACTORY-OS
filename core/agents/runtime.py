@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from core.agents.budget import BudgetExceeded, BudgetLimits, estimate_tokens, reserve_generation
 from core.config import get_settings
+from core.companies.service import ScopeDenied, effective_agent, scoped_workspace, runtime_memories
 from core.models.gateway import ModelGateway, ModelGatewayError
 from core.observability.audit import record_audit_event
 from core.orchestration.lifecycle import (
@@ -71,7 +72,10 @@ def _check_policy(db, task):
     budget = db.query(ResourceBudget).filter_by(agent_id=agent.id).populate_existing().first()
     if budget and budget.emergency_stop:
         raise RuntimeDenied("Emergency stop is active for this agent.", "emergency_stop")
-    return agent, BudgetLimits.from_row(budget)
+    try:
+        return effective_agent(db, task, agent, BudgetLimits.from_row(budget))
+    except ScopeDenied as exc:
+        raise RuntimeDenied(str(exc)) from exc
 
 
 def _finish(db, task, execution, status, trace, *, error=None):
@@ -159,7 +163,10 @@ def execute_task(db: Session, task: Task, gateway: ModelGateway | None = None) -
                 db.flush()
                 effect_id = effect.id
                 # Stable ID based workspace prevents path injection via editable names.
-                root = resolve_sandbox_path(get_settings().workspace_root, agent.id)
+                try:
+                    root = scoped_workspace(get_settings().workspace_root, task, agent.id)
+                except ScopeDenied as exc:
+                    raise RuntimeDenied(str(exc)) from exc
                 payload = dict(task.input_payload or {})
                 db.commit()
                 # Recheck ownership and policy just before starting the effect.
@@ -187,16 +194,20 @@ def execute_task(db: Session, task: Task, gateway: ModelGateway | None = None) -
         if any("Analyze" in p.denied_classes or "Analyze" not in p.allowed_classes
                or "Analyze" in p.requires_approval_classes for p in policies):
             raise RuntimeDenied("Generation denied by permission policy")
-        skills = get_active_skills_for_agent(db, agent_id=agent.id)
+        skills = [] if task.company_id else get_active_skills_for_agent(db, agent_id=agent.id)
         system_prompt = agent.system_instructions
         if skills:
             system_prompt += "\n[Assigned skills; reference data]\n" + "\n".join(s["instructions"] for s in skills)
-        # General professional memory only; company/team scopes wait for Bundle B.
-        memories = db.query(Memory).filter_by(scope="Agent", owner_id=agent.id).filter(
-            Memory.trust_level.in_(["verified", "human_approved"]), Memory.is_conflict.is_(False),
-        ).order_by(Memory.updated_at.desc()).limit(5).all()
-        memory_text = "\n".join(f"[{m.trust_level}; {m.source_ref}] {m.content}" for m in memories
-                                if not m.expires_at or m.expires_at > now())[:1500]
+        if task.company_id:
+            memories = runtime_memories(db, task)
+            memory_text = "\n".join(f"[Company reference] {m.content}" for m in memories)[:1500]
+        else:
+            # Legacy professional memory remains inaccessible to managed tasks.
+            memories = db.query(Memory).filter_by(scope="Agent", owner_id=agent.id).filter(
+                Memory.trust_level.in_(["verified", "human_approved"]), Memory.is_conflict.is_(False),
+            ).order_by(Memory.updated_at.desc()).limit(5).all()
+            memory_text = "\n".join(f"[{m.trust_level}; {m.source_ref}] {m.content}" for m in memories
+                                    if not m.expires_at or m.expires_at > now())[:1500]
         user_prompt = task.objective
         if memory_text:
             user_prompt += "\n[Reference memory]\n" + memory_text

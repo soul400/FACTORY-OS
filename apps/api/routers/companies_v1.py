@@ -65,7 +65,7 @@ class WorkflowCreate(BaseModel):
 
 @router.get("")
 def list_companies(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
-    rows = db.query(VirtualCompany).order_by(VirtualCompany.created_at.desc()).all()
+    rows = db.query(VirtualCompany).filter(VirtualCompany.managed.is_(False)).order_by(VirtualCompany.created_at.desc()).all()
     return [
         {
             "id": c.id,

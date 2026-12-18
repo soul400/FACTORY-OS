@@ -354,7 +354,8 @@ def test_operator_role_is_required_at_login_and_on_each_request():
         user.role = "operator"
         db.commit()
         assert guest.post("/api/v1/auth/login", json=credentials).status_code == 200
-        assert guest.get("/agents").status_code == 200
+        assert guest.get("/agents").status_code == 403
+        assert guest.get("/api/v2/companies").status_code == 200
         user.role = "viewer"
         db.commit()
         assert guest.get("/agents").status_code == 401

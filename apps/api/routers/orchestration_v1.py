@@ -72,6 +72,8 @@ def delegate_endpoint(payload: DelegateRequest, db: Session = Depends(get_db)) -
 
 @router.post("/dependencies", status_code=201)
 def add_dependency_endpoint(payload: DependencyRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
+    if not db.query(Task).filter(Task.id==payload.task_id,Task.company_id.is_(None)).first() or not db.query(Task).filter(Task.id==payload.depends_on_task_id,Task.company_id.is_(None)).first():
+        raise HTTPException(404,"Legacy task not found")
     try:
         dep = add_task_dependency(db, task_id=payload.task_id, depends_on_task_id=payload.depends_on_task_id)
     except ValueError as exc:
@@ -81,6 +83,8 @@ def add_dependency_endpoint(payload: DependencyRequest, db: Session = Depends(ge
 
 @router.get("/tasks/{task_id}/tree")
 def task_tree_endpoint(task_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+    if not db.query(Task).filter(Task.id==task_id,Task.company_id.is_(None)).first():
+        raise HTTPException(404,"Legacy task not found")
     try:
         return get_task_tree(db, root_task_id=task_id)
     except ValueError as exc:
@@ -89,7 +93,7 @@ def task_tree_endpoint(task_id: str, db: Session = Depends(get_db)) -> dict[str,
 
 @router.post("/tasks/{task_id}/cancel")
 def cancel_task_endpoint(task_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
-    task = db.query(Task).filter(Task.id == task_id).first()
+    task = db.query(Task).filter(Task.id == task_id,Task.company_id.is_(None)).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found.")
     try:
@@ -101,7 +105,7 @@ def cancel_task_endpoint(task_id: str, db: Session = Depends(get_db)) -> dict[st
 
 @router.post("/tasks/{task_id}/retry")
 def retry_task_endpoint(task_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
-    task = db.query(Task).filter(Task.id == task_id).first()
+    task = db.query(Task).filter(Task.id == task_id,Task.company_id.is_(None)).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found.")
     try:
@@ -113,7 +117,7 @@ def retry_task_endpoint(task_id: str, db: Session = Depends(get_db)) -> dict[str
 
 @router.post("/tasks/{task_id}/escalate")
 def escalate_task_endpoint(task_id: str, payload: EscalateRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
-    task = db.query(Task).filter(Task.id == task_id).first()
+    task = db.query(Task).filter(Task.id == task_id,Task.company_id.is_(None)).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found.")
     t = escalate_task(db, task=task, reason=payload.reason)
@@ -122,7 +126,7 @@ def escalate_task_endpoint(task_id: str, payload: EscalateRequest, db: Session =
 
 @router.post("/tasks/{task_id}/review")
 def review_task_endpoint(task_id: str, payload: ReviewRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
-    task = db.query(Task).filter(Task.id == task_id).first()
+    task = db.query(Task).filter(Task.id == task_id,Task.company_id.is_(None)).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found.")
     try:
@@ -134,7 +138,7 @@ def review_task_endpoint(task_id: str, payload: ReviewRequest, db: Session = Dep
 
 @router.get("/handoffs")
 def list_handoffs_endpoint(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
-    rows = db.query(TaskHandoff).order_by(TaskHandoff.created_at.desc()).limit(50).all()
+    rows = db.query(TaskHandoff).join(Task,Task.id==TaskHandoff.task_id).filter(Task.company_id.is_(None)).order_by(TaskHandoff.created_at.desc()).limit(50).all()
     return [
         {
             "id": h.id,

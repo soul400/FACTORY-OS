@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import uuid
 from sqlalchemy import (
     Boolean,
+    CheckConstraint, ForeignKeyConstraint, Index, text, true, false,
     DateTime,
     Float,
     ForeignKey,
@@ -108,7 +109,7 @@ class Agent(Base):
 
 class AgentVersion(Base):
     __tablename__ = "agent_versions"
-    __table_args__ = (UniqueConstraint("agent_id", "version", name="uq_agent_version"),)
+    __table_args__ = (UniqueConstraint("agent_id", "version", name="uq_agent_version"), UniqueConstraint("id", "agent_id", name="uq_agent_version_identity"))
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
@@ -119,11 +120,17 @@ class AgentVersion(Base):
 
 class Task(Base):
     __tablename__ = "tasks"
+    __table_args__ = (
+        CheckConstraint("(company_id IS NULL AND assignment_id IS NULL) OR (company_id IS NOT NULL AND assignment_id IS NOT NULL AND workspace_id IS NULL)", name="ck_task_company_context"),
+        ForeignKeyConstraint(["assignment_id", "company_id", "agent_id"], ["company_assignments.id", "company_assignments.company_id", "company_assignments.agent_id"], name="fk_task_company_assignment"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     title: Mapped[str] = mapped_column(String(250), nullable=False)
     objective: Mapped[str] = mapped_column(Text, nullable=False)
     agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
+    company_id: Mapped[str | None] = mapped_column(ForeignKey("virtual_companies.id"), index=True)
+    assignment_id: Mapped[str | None] = mapped_column(String(36))
     workspace_id: Mapped[str | None] = mapped_column(ForeignKey("workspaces.id", ondelete="SET NULL"))
     status: Mapped[str] = mapped_column(String(40), nullable=False, default="Queued", index=True)
     priority: Mapped[int] = mapped_column(Integer, nullable=False, default=5, index=True)
@@ -286,6 +293,7 @@ class AuditEvent(Base):
     __tablename__ = "audit_events"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    company_id: Mapped[str | None] = mapped_column(ForeignKey("virtual_companies.id"), index=True)
     event_type: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     actor_type: Mapped[str] = mapped_column(String(50), nullable=False)
     actor_id: Mapped[str] = mapped_column(String(100), nullable=False)
@@ -532,6 +540,7 @@ class VirtualCompany(Base):
     __tablename__ = "virtual_companies"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    managed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     name: Mapped[str] = mapped_column(String(200), unique=True, nullable=False)
     industry: Mapped[str] = mapped_column(String(120), nullable=False, default="technology")
     mission: Mapped[str] = mapped_column(Text, nullable=False, default="")
@@ -619,3 +628,51 @@ class ProjectRelease(Base):
     security_status: Mapped[str] = mapped_column(String(40), nullable=False, default="reviewed")
     approval_status: Mapped[str] = mapped_column(String(40), nullable=False, default="Pending")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+class CompanyMembership(Base):
+    __tablename__ = 'company_memberships'
+    __table_args__ = (CheckConstraint("role IN ('manager','operator')", name='ck_company_member_role'),)
+    company_id: Mapped[str] = mapped_column(ForeignKey('virtual_companies.id'), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey('users.id'), primary_key=True)
+    role: Mapped[str] = mapped_column(String(20), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=true())
+
+
+class CompanyAssignment(Base):
+    __tablename__ = 'company_assignments'
+    __table_args__ = (
+        UniqueConstraint('id','company_id',name='uq_company_assignment_scope'),
+        UniqueConstraint('id','company_id','agent_id',name='uq_company_assignment_identity'),
+        ForeignKeyConstraint(['version_id','agent_id'],['agent_versions.id','agent_versions.agent_id'],name='fk_company_assignment_version'),
+        ForeignKeyConstraint(['manager_assignment_id','company_id'],['company_assignments.id','company_assignments.company_id'],name='fk_company_assignment_manager'),
+        CheckConstraint('max_tokens_per_task > 0 AND max_tool_calls >= 0 AND max_duration_seconds > 0',name='ck_company_assignment_budget'),
+        CheckConstraint('ended_at IS NULL OR ended_at >= started_at',name='ck_company_assignment_dates'),
+        CheckConstraint('manager_assignment_id IS NULL OR manager_assignment_id <> id',name='ck_company_assignment_manager'),
+        Index('uq_company_active_agent','company_id','agent_id',unique=True,postgresql_where=text('ended_at IS NULL')),
+    )
+    id: Mapped[str] = mapped_column(String(36),primary_key=True,default=new_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey('virtual_companies.id'),nullable=False)
+    agent_id: Mapped[str] = mapped_column(ForeignKey('agents.id'),nullable=False)
+    version_id: Mapped[str] = mapped_column(String(36),nullable=False)
+    role: Mapped[str] = mapped_column(String(150),nullable=False)
+    instructions: Mapped[str] = mapped_column(Text,nullable=False,default='')
+    allowed_tools: Mapped[list] = mapped_column(JSON,nullable=False,default=list)
+    permission_classes: Mapped[list] = mapped_column(JSON,nullable=False,default=list)
+    max_tokens_per_task: Mapped[int] = mapped_column(Integer,nullable=False,default=8192)
+    max_tool_calls: Mapped[int] = mapped_column(Integer,nullable=False,default=5)
+    max_duration_seconds: Mapped[int] = mapped_column(Integer,nullable=False,default=120)
+    manager_assignment_id: Mapped[str | None] = mapped_column(String(36))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),nullable=False,default=utcnow)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class CompanyMemory(Base):
+    __tablename__ = 'company_memories'
+    __table_args__ = (ForeignKeyConstraint(['assignment_id','company_id'],['company_assignments.id','company_assignments.company_id'],name='fk_company_memory_assignment'),)
+    id: Mapped[str] = mapped_column(String(36),primary_key=True,default=new_id)
+    company_id: Mapped[str] = mapped_column(ForeignKey('virtual_companies.id'),nullable=False,index=True)
+    assignment_id: Mapped[str | None] = mapped_column(String(36))
+    title: Mapped[str] = mapped_column(String(250),nullable=False)
+    content: Mapped[str] = mapped_column(Text,nullable=False)
+    created_by_user_id: Mapped[str] = mapped_column(ForeignKey('users.id'),nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),nullable=False,default=utcnow)

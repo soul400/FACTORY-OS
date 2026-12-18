@@ -1,9 +1,16 @@
 "use client";
 
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { API_URL, apiFetch } from "@/lib/api";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+
+const OperatorRole = createContext<string>("owner");
+export const useOperatorRole = () => useContext(OperatorRole);
 
 export function AuthGate({ children }: { children: ReactNode }) {
+  const pathname = usePathname();
+  const [role, setRole] = useState("");
   const [state, setState] = useState<"loading" | "login" | "bootstrap" | "ready" | "offline">("loading");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -14,7 +21,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   async function check() {
     try {
       const me = await fetch(API_URL + "/api/v1/auth/me", { credentials: "include" });
-      if (me.ok) { setState("ready"); return; }
+      if (me.ok) { setRole((await me.json()).role); setState("ready"); return; }
       const response = await fetch(API_URL + "/api/v1/auth/status", { credentials: "include" });
       if (!response.ok) throw new Error("offline");
       const result = await response.json();
@@ -46,19 +53,20 @@ export function AuthGate({ children }: { children: ReactNode }) {
         body: JSON.stringify({ username, password }),
       });
       if (!response.ok) throw new Error("تعذر تسجيل الدخول. تحقق من البيانات أو القفل المؤقت.");
+      setRole((await response.json()).role);
       setPassword(""); setState("ready");
     } catch (e) {
       setError(e instanceof Error ? e.message : "تعذر الاتصال بالخادم");
     } finally { setBusy(false); }
   }
 
-  if (state === "ready") return <>{children}<button
+  if (state === "ready") return <OperatorRole.Provider value={role}>{role === "operator" && pathname !== "/company-workspace" ? <main className="mx-auto max-w-lg p-10 text-center"><h1 className="text-xl font-semibold">مساحة الشركات</h1><p className="my-4">حسابك مخصص للشركات التي تم تعيينك عليها.</p><Link href="/company-workspace" className="rounded bg-blue-700 px-4 py-2 text-white">فتح مساحة الشركات</Link></main> : children}<button
     onClick={async () => { try {
       const r = await apiFetch(API_URL + "/api/v1/auth/logout", { method: "POST" });
       if (r.ok) setState("login");
     } catch { setError("تعذر تسجيل الخروج"); } }}
     className="fixed bottom-4 end-4 z-50 rounded-lg border bg-white px-4 py-2 text-sm shadow"
-  >تسجيل الخروج</button>{error && <div role="alert" className="fixed bottom-16 end-4 z-50 bg-red-50 p-2">{error}</div>}</>;
+  >تسجيل الخروج</button>{error && <div role="alert" className="fixed bottom-16 end-4 z-50 bg-red-50 p-2">{error}</div>}</OperatorRole.Provider>;
   return <main dir="rtl" className="min-h-screen grid place-items-center p-6 bg-slate-100">
     <section className="w-full max-w-md rounded-xl border bg-white p-8 shadow-sm">
       <p className="text-sm font-bold tracking-widest text-blue-700">FACTORY OS</p>
