@@ -11,9 +11,9 @@ client = TestClient(app)
 
 def test_gate4_delegation_handoff_loop_prevention_and_executive_plan():
     suffix = uuid.uuid4().hex[:8]
-    mgr = client.post("/api/v1/agents", json={"name": f"exec-{suffix}", "role": "Executive"}).json()["id"]
-    emp = client.post("/api/v1/agents", json={"name": f"spec-{suffix}", "role": "Specialist"}).json()["id"]
-    outsider = client.post("/api/v1/agents", json={"name": f"out-{suffix}", "role": "Outsider"}).json()["id"]
+    mgr = client.post("/api/v1/agents", json={"lifecycle_status": "Active", "name": f"exec-{suffix}", "role": "Executive"}).json()["id"]
+    emp = client.post("/api/v1/agents", json={"lifecycle_status": "Active", "name": f"spec-{suffix}", "role": "Specialist"}).json()["id"]
+    outsider = client.post("/api/v1/agents", json={"lifecycle_status": "Active", "name": f"out-{suffix}", "role": "Outsider"}).json()["id"]
 
     org_id = client.post("/api/v1/organizations", json={"name": f"OrchOrg-{suffix}"}).json()["id"]
     client.post(
@@ -60,7 +60,7 @@ def test_gate4_delegation_handoff_loop_prevention_and_executive_plan():
             "require_reporting_link": False,
         },
     )
-    assert loop_res.status_code == 422
+    assert loop_res.status_code == 403
 
     # 4. Run worker and verify handoff + task tree
     # Drain any prior queued tasks first
@@ -70,6 +70,7 @@ def test_gate4_delegation_handoff_loop_prevention_and_executive_plan():
     tree = client.get(f"/api/v1/orchestration/tasks/{parent_id}/tree")
     assert tree.status_code == 200
     child_node = tree.json()["children"][0]
+    assert tree.json()["status"] == "Completed"
     assert child_node["status"] == "Completed"
     assert child_node["handoffs"][0]["status"] == "Completed"
     assert child_node["handoffs"][0]["result_payload"] is not None
@@ -77,7 +78,7 @@ def test_gate4_delegation_handoff_loop_prevention_and_executive_plan():
 
 def test_gate4_task_dependencies_cancel_and_bounded_retry():
     suffix = uuid.uuid4().hex[:8]
-    a1 = client.post("/api/v1/agents", json={"name": f"dep-agent-{suffix}", "role": "Worker"}).json()["id"]
+    a1 = client.post("/api/v1/agents", json={"lifecycle_status": "Active", "name": f"dep-agent-{suffix}", "role": "Worker"}).json()["id"]
 
     # Drain queue first
     while run_once("gate4-drain"):
@@ -102,6 +103,6 @@ def test_gate4_task_dependencies_cancel_and_bounded_retry():
     # Cancel + bounded retry test
     t_cancel = client.post("/tasks", json={"title": "ToCancel", "objective": "Never run", "agent_id": a1}).json()["id"]
     assert client.post(f"/api/v1/orchestration/tasks/{t_cancel}/cancel").json()["status"] == "Cancelled"
-    assert client.post(f"/api/v1/orchestration/tasks/{t_cancel}/retry").json()["retry_count"] == 1
-    # Clean up by running it
-    assert run_once("gate4-dep-worker") is True
+    assert client.post(f"/api/v1/orchestration/tasks/{t_cancel}/retry").status_code == 422
+    # Cancelled work cannot be revived.
+    assert run_once("gate4-dep-worker") is False

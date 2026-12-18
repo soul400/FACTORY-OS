@@ -4,6 +4,9 @@ import logging
 import signal
 import socket
 import time
+from threading import Thread, Event
+from uuid import uuid4
+from core.orchestration.lifecycle import HEARTBEAT_SECONDS, heartbeat, recover_expired_leases, LostLease
 
 from core.agents.runtime import execute_task
 from core.config import get_settings
@@ -29,12 +32,33 @@ def run_once(worker_id: str) -> bool:
     """Claim and execute a single queued task if available. Returns True if work was processed."""
     db = SessionLocal()
     try:
+        heartbeat(db, worker_id)
+        recover_expired_leases(db)
         task = claim_next_queued_task(db, worker_id=worker_id)
         if task is None:
             return False
         logger.info("Claimed task %s (%s)", task.id, task.title)
-        execution = execute_task(db, task)
-        logger.info("Finished task %s with status=%s (execution=%s)", task.id, task.status, execution.id)
+        stop_renewal = Event()
+        task_id, token, generation = task.id, task.lease_token, task.lease_generation
+        def renew():
+            while not stop_renewal.wait(HEARTBEAT_SECONDS):
+                try:
+                    with SessionLocal() as renew_db:
+                        heartbeat(renew_db, worker_id, task_id, token, generation)
+                except LostLease:
+                    return
+                except Exception:
+                    logger.exception("Heartbeat failed")
+        thread = Thread(target=renew, daemon=True)
+        thread.start()
+        try:
+            execution = execute_task(db, task)
+            logger.info("Finished task %s with status=%s (execution=%s)", task.id, task.status, execution.id)
+        except LostLease:
+            logger.warning("Worker lost ownership of %s", task_id)
+        finally:
+            stop_renewal.set()
+            thread.join(timeout=15)
         return True
     finally:
         db.close()
@@ -45,7 +69,7 @@ def main() -> None:
     signal.signal(signal.SIGTERM, _handle_signal)
 
     settings = get_settings()
-    worker_id = f"worker-{socket.gethostname()}"
+    worker_id = f"worker-{socket.gethostname()}-{uuid4().hex[:12]}"
     logger.info("Starting FACTORY OS Worker (%s), poll_interval=%.2fs", worker_id, settings.worker_poll_interval_seconds)
 
     while not _STOP:

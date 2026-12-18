@@ -4,8 +4,10 @@ from collections import deque
 from datetime import datetime, timezone
 from typing import Any
 from sqlalchemy.orm import Session
+from sqlalchemy import text
 
 from core.observability.audit import record_audit_event
+from core.orchestration.lifecycle import lock_task, request_cancellation, reconcile_parent
 from infrastructure.database.models import (
     Agent,
     ReportingRelationship,
@@ -15,6 +17,15 @@ from infrastructure.database.models import (
 )
 
 MAX_DELEGATION_DEPTH = 4
+NON_RETRYABLE_FAILURES = frozenset({
+    "needs_reconciliation", "budget_exceeded", "agent_inactive", "cancelled", "permission_denied",
+})
+
+
+def can_retry_task(task: Task) -> bool:
+    """Local eligibility for queue controls. Retry also locks and validates ancestors."""
+    return (task.status == "Failed" and task.failure_category not in NON_RETRYABLE_FAILURES
+            and task.retry_count < task.max_retries)
 
 
 def _has_ancestor_agent_loop(db: Session, *, parent_task: Task, target_agent_id: str) -> bool:
@@ -47,6 +58,7 @@ def delegate_task(
     priority: int = 5,
     requested_tool: str | None = None,
     requested_permission: str | None = None,
+    commit: bool = True,
 ) -> tuple[Task, TaskHandoff]:
     """Delegate a task from a manager/leader agent to a subordinate agent with strict guardrails."""
     if from_agent_id == to_agent_id:
@@ -57,6 +69,10 @@ def delegate_task(
     if not from_agent or not to_agent:
         raise ValueError("Source or target agent not found.")
 
+    if from_agent.lifecycle_status != "Active" or to_agent.lifecycle_status != "Active":
+        raise ValueError("Delegation requires active agents")
+    if not require_reporting_link:
+        raise PermissionError("Reporting-link bypass is prohibited")
     if require_reporting_link:
         q = db.query(ReportingRelationship).filter(
             ReportingRelationship.manager_agent_id == from_agent_id,
@@ -74,6 +90,7 @@ def delegate_task(
                 resource_id=to_agent_id,
                 outcome="denied",
                 details={"reason": "no_reporting_authority", "organization_id": organization_id},
+                commit=commit,
             )
             raise PermissionError(
                 f"Agent '{from_agent.name}' has no reporting authority to delegate to '{to_agent.name}'."
@@ -81,9 +98,13 @@ def delegate_task(
 
     depth = 1
     if parent_task_id:
-        parent = db.query(Task).filter(Task.id == parent_task_id).first()
+        parent = lock_task(db, parent_task_id)
         if not parent:
             raise ValueError("Parent task not found.")
+        if parent.status != "WaitingChildren":
+            raise ValueError("Parent cannot accept delegation")
+        if parent.agent_id != from_agent_id:
+            raise PermissionError("Delegator must own the parent task")
         depth = parent.delegation_depth + 1
         if depth > MAX_DELEGATION_DEPTH:
             raise ValueError(f"Maximum delegation depth ({MAX_DELEGATION_DEPTH}) exceeded.")
@@ -115,9 +136,7 @@ def delegate_task(
         status="Pending",
     )
     db.add(handoff)
-    db.commit()
-    db.refresh(child)
-    db.refresh(handoff)
+    db.flush()
 
     record_audit_event(
         db,
@@ -133,15 +152,25 @@ def delegate_task(
             "delegation_depth": depth,
             "handoff_id": handoff.id,
         },
+        commit=False,
     )
+    if commit:
+        db.commit()
+        db.refresh(child)
+        db.refresh(handoff)
     return child, handoff
 
 
-def add_task_dependency(db: Session, *, task_id: str, depends_on_task_id: str) -> TaskDependency:
+def add_task_dependency(db: Session, *, task_id: str, depends_on_task_id: str, commit: bool = True) -> TaskDependency:
     if task_id == depends_on_task_id:
         raise ValueError("A task cannot depend on itself.")
-    if not db.query(Task).filter(Task.id == task_id).first() or not db.query(Task).filter(Task.id == depends_on_task_id).first():
+    # Serialize dependency graph edits and lock the dependent before a worker claims it.
+    db.execute(text("SELECT pg_advisory_xact_lock(672563019)"))
+    dependent = lock_task(db, task_id)
+    if not dependent or not db.get(Task, depends_on_task_id):
         raise ValueError("Task or dependency task not found.")
+    if dependent.status != "Queued":
+        raise ValueError("Dependencies can only be added to queued tasks")
 
     # Cycle check: ensure task_id is not reachable from depends_on_task_id
     deps = db.query(TaskDependency).all()
@@ -164,33 +193,39 @@ def add_task_dependency(db: Session, *, task_id: str, depends_on_task_id: str) -
 
     row = TaskDependency(task_id=task_id, depends_on_task_id=depends_on_task_id)
     db.add(row)
-    db.commit()
-    db.refresh(row)
+    db.flush()
+    if commit:
+        db.commit()
+        db.refresh(row)
     return row
 
 
 def cancel_task(db: Session, *, task: Task, actor_id: str = "operator") -> Task:
-    if task.status in {"Completed", "Cancelled"}:
-        raise ValueError(f"Task in status '{task.status}' cannot be cancelled.")
-    task.status = "Cancelled"
-    task.completed_at = datetime.now(timezone.utc)
+    task = request_cancellation(db, task)
+    parent_id = task.parent_task_id
     db.commit()
+    reconcile_parent(db, task.id)
+    reconcile_parent(db, parent_id)
     db.refresh(task)
-    record_audit_event(
-        db,
-        event_type="task.cancelled",
-        actor_type="user",
-        actor_id=actor_id,
-        resource_type="task",
-        resource_id=task.id,
-        outcome="success",
-    )
     return task
 
 
 def retry_task(db: Session, *, task: Task, actor_id: str = "operator") -> Task:
-    if task.status not in {"Failed", "Cancelled"}:
-        raise ValueError(f"Only Failed or Cancelled tasks can be retried (current: '{task.status}').")
+    task = lock_task(db, task.id)
+    if task.status != "Failed":
+        raise ValueError("Only failed tasks may be retried")
+    ancestor_id = task.parent_task_id
+    visited = set()
+    while ancestor_id:
+        if ancestor_id in visited:
+            raise ValueError("Invalid ancestor chain")
+        visited.add(ancestor_id)
+        ancestor = lock_task(db, ancestor_id)
+        if not ancestor or ancestor.status in {"Cancelled", "CancellationRequested", "Completed"}:
+            raise ValueError("Ancestor no longer accepts retries")
+        ancestor_id = ancestor.parent_task_id
+    if task.failure_category in NON_RETRYABLE_FAILURES:
+        raise ValueError("Failure requires operator resolution rather than retry")
     if task.retry_count >= task.max_retries:
         raise ValueError(f"Max retries ({task.max_retries}) reached for this task.")
     task.retry_count += 1
@@ -198,6 +233,13 @@ def retry_task(db: Session, *, task: Task, actor_id: str = "operator") -> Task:
     task.error_message = None
     task.locked_by = None
     task.locked_at = None
+    task.completed_at = None
+    task.next_retry_at = None
+    if task.parent_task_id:
+        parent = lock_task(db, task.parent_task_id)
+        if parent and parent.status == "Failed" and parent.failure_category == "child_failed":
+            parent.status = "WaitingChildren"
+            parent.completed_at = None
     db.commit()
     db.refresh(task)
     record_audit_event(
@@ -295,7 +337,7 @@ def create_executive_plan(
 ) -> dict[str, Any]:
     """Hybrid Executive Management: create an operational parent task and delegate to direct subordinates."""
     exec_agent = db.query(Agent).filter(Agent.id == executive_agent_id).first()
-    if not exec_agent:
+    if not exec_agent or exec_agent.lifecycle_status != "Active":
         raise ValueError("Executive agent not found.")
 
     sub_rels = (
@@ -313,13 +355,12 @@ def create_executive_plan(
         title=f"Executive Plan: {strategic_goal[:80]}",
         objective=strategic_goal,
         agent_id=executive_agent_id,
-        status="Running",
+        status="WaitingChildren",
         delegation_depth=0,
         handoff_contract={"type": "executive_plan", "organization_id": organization_id},
     )
     db.add(parent)
-    db.commit()
-    db.refresh(parent)
+    db.flush()
 
     delegated: list[dict[str, Any]] = []
     for idx, rel in enumerate(sub_rels, start=1):
@@ -335,6 +376,7 @@ def create_executive_plan(
             parent_task_id=parent.id,
             organization_id=organization_id,
             require_reporting_link=True,
+            commit=False,
         )
         delegated.append({"task_id": child.id, "handoff_id": handoff.id, "agent_id": sub_agent.id, "agent_name": sub_agent.name})
 
@@ -347,5 +389,7 @@ def create_executive_plan(
         resource_id=parent.id,
         outcome="success",
         details={"organization_id": organization_id, "delegated_count": len(delegated)},
+        commit=False,
     )
+    db.commit()
     return {"parent_task_id": parent.id, "delegated_tasks": delegated}

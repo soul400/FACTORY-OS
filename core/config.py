@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     default_task_timeout_seconds: int = 120
     workspace_root: Path = Path("./workspaces")
 
+    bootstrap_secret: str = ""
+    session_cookie_secure: bool = False
+
     api_host: str = "127.0.0.1"
     api_port: int = 8010
 

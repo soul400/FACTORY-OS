@@ -31,6 +31,9 @@ class EmergencyStopRequest(BaseModel):
 class BudgetUpsertRequest(BaseModel):
     agent_id: str
     max_iterations: int = Field(default=5, ge=1, le=50)
+    max_prompt_tokens: int = Field(default=6144, ge=1, le=131072)
+    max_completion_tokens: int = Field(default=2048, ge=1, le=131072)
+    max_tool_calls: int = Field(default=5, ge=0, le=50)
     max_tokens_per_task: int = Field(default=8192, ge=256, le=131072)
     max_duration_seconds: int = Field(default=120, ge=5, le=3600)
 
@@ -107,6 +110,9 @@ def list_budgets(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
             "id": b.id,
             "agent_id": b.agent_id,
             "max_iterations": b.max_iterations,
+            "max_prompt_tokens": b.max_prompt_tokens,
+            "max_completion_tokens": b.max_completion_tokens,
+            "max_tool_calls": b.max_tool_calls,
             "max_tokens_per_task": b.max_tokens_per_task,
             "max_duration_seconds": b.max_duration_seconds,
             "emergency_stop": b.emergency_stop,
@@ -125,6 +131,9 @@ def upsert_budget(payload: BudgetUpsertRequest, db: Session = Depends(get_db)) -
         db.add(b)
     else:
         b.max_iterations = payload.max_iterations
+        b.max_prompt_tokens = payload.max_prompt_tokens
+        b.max_completion_tokens = payload.max_completion_tokens
+        b.max_tool_calls = payload.max_tool_calls
         b.max_tokens_per_task = payload.max_tokens_per_task
         b.max_duration_seconds = payload.max_duration_seconds
     db.commit()
@@ -132,6 +141,9 @@ def upsert_budget(payload: BudgetUpsertRequest, db: Session = Depends(get_db)) -
     return {
         "agent_id": b.agent_id,
         "max_iterations": b.max_iterations,
+        "max_prompt_tokens": b.max_prompt_tokens,
+        "max_completion_tokens": b.max_completion_tokens,
+        "max_tool_calls": b.max_tool_calls,
         "max_tokens_per_task": b.max_tokens_per_task,
         "max_duration_seconds": b.max_duration_seconds,
         "emergency_stop": b.emergency_stop,
