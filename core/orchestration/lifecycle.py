@@ -3,9 +3,13 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select, or_
 from sqlalchemy.orm import Session, aliased
 from core.observability.audit import record_audit_event
-from infrastructure.database.models import Task, AgentExecution, ToolEffect, TaskDependency, ModelUsage, WorkerHeartbeat, TaskHandoff
+from infrastructure.database.models import (
+    AgentExecution, ApprovalRequest, ModelUsage, Task, TaskDependency,
+    TaskHandoff, ToolEffect, WorkerHeartbeat,
+)
 
 LEASE_SECONDS = 180
+HEARTBEAT_SECONDS = 10
 CANCEL_GRACE_SECONDS = 30
 TERMINAL = {"Completed", "Failed", "Cancelled"}
 
@@ -96,6 +100,13 @@ def request_cancellation(db, task):
         raise ValueError(f"Task in status '{task.status}' cannot be cancelled.")
     children = db.query(Task).filter(Task.parent_task_id == task.id).order_by(Task.id).all()
     task.cancel_requested_at = now()
+    if task.status == "WaitingApproval":
+        # Decisions also lock the task first. Close the request without
+        # attributing an approval or rejection to a human.
+        for request in db.query(ApprovalRequest).filter_by(
+            task_id=task.id, status="Pending"
+        ).with_for_update():
+            request.status = "Cancelled"
     if task.lease_token or any(c.status not in TERMINAL for c in children):
         task.status = "CancellationRequested"
     else:
@@ -149,7 +160,12 @@ def recover_expired_leases(db):
             continue
         effect = db.query(ToolEffect).filter_by(task_id=task.id).first()
         if task.locked_at:
-            task.elapsed_seconds += max(0.0, (t - task.locked_at).total_seconds())
+            # The lease is a fencing deadline, not evidence of execution.
+            # Charge confirmed runtime plus one uncertain heartbeat interval.
+            end = t
+            if task.lease_token and task.heartbeat_at:
+                end = min(t, task.heartbeat_at + timedelta(seconds=HEARTBEAT_SECONDS))
+            task.elapsed_seconds += max(0.0, (end - task.locked_at).total_seconds())
         reserved = task.reserved_tokens
         running_execs = db.query(AgentExecution).filter_by(task_id=task.id, status="Running").all()
         if reserved and running_execs:

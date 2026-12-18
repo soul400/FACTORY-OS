@@ -137,8 +137,6 @@ def execute_task(db: Session, task: Task, gateway: ModelGateway | None = None) -
                 task.error_message = auth.reason
                 task.elapsed_seconds += elapsed()
                 return _finish(db, task, execution, "WaitingApproval", trace, error=auth.reason)
-            if task.tool_calls >= limits.max_tool_calls:
-                raise BudgetExceeded("Maximum tool calls exceeded")
             digest = action_digest(task, agent, tool_name, TOOL_PERMISSIONS[tool_name])
             effect = db.query(ToolEffect).filter_by(task_id=task.id).first()
             if effect:
@@ -147,6 +145,9 @@ def execute_task(db: Session, task: Task, gateway: ModelGateway | None = None) -
                 tool_output = effect.result
                 db.commit()
             else:
+                # Reading a matching completed effect on retry costs no new call.
+                if task.tool_calls >= limits.max_tool_calls:
+                    raise BudgetExceeded("Maximum tool calls exceeded")
                 if auth.approval_request_id:
                     approval = db.get(ApprovalRequest, auth.approval_request_id)
                     if approval.consumed_at:
@@ -251,9 +252,11 @@ def execute_task(db: Session, task: Task, gateway: ModelGateway | None = None) -
         # if the model or tool raised outside the transaction.
         if not db.in_transaction():
             task = owned_task(db, task_id, token, generation)
-        elif not response:
+        elif response is None and not isinstance(exc, RuntimeDenied):
             db.rollback()
             task = owned_task(db, task_id, token, generation)
+        # Policy denials occur under the task lock. Keep the flushed denial
+        # audit in the same transaction as the failed execution.
         execution = db.get(AgentExecution, execution_id)
         effect = db.query(ToolEffect).filter_by(task_id=task.id).first()
         if response is None:

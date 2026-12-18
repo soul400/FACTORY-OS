@@ -4,7 +4,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Any
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
-from core.auth.service import authenticate
+from core.auth.service import OPERATOR_ROLES, authenticate
 from core.observability.audit import operator_identity
 from apps.api.routers.auth_v1 import router as auth_router, get_request_token
 from infrastructure.database.session import SessionLocal
@@ -17,6 +17,7 @@ from core.config import get_settings
 from core.models.gateway import ModelGateway, ModelGatewayError
 from core.observability.audit import record_audit_event
 from core.orchestration.queue import enqueue_task
+from core.orchestration.service import can_retry_task
 from core.orchestration.lifecycle import lock_task, reconcile_parent
 from core.permissions.engine import action_digest, TOOL_PERMISSIONS
 from infrastructure.database.models import (
@@ -70,7 +71,7 @@ async def require_operator(request: Request, call_next):
         return await call_next(request)
     with SessionLocal() as db:
         user = authenticate(db, get_request_token(request))
-        if not user or user.role not in {"owner", "operator"}:
+        if not user or user.role not in OPERATOR_ROLES:
             return JSONResponse({"detail": "Authentication required"}, status_code=401)
         request.state.operator_id = user.id
     identity = operator_identity.set(request.state.operator_id)
@@ -256,6 +257,7 @@ def list_tasks(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
             "objective": t.objective,
             "agent_id": t.agent_id,
             "status": t.status,
+            "can_retry": can_retry_task(t),
             "priority": t.priority,
             "requested_tool": t.requested_tool,
             "requested_permission": t.requested_permission,

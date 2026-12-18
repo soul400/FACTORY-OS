@@ -17,6 +17,15 @@ from infrastructure.database.models import (
 )
 
 MAX_DELEGATION_DEPTH = 4
+NON_RETRYABLE_FAILURES = frozenset({
+    "needs_reconciliation", "budget_exceeded", "agent_inactive", "cancelled", "permission_denied",
+})
+
+
+def can_retry_task(task: Task) -> bool:
+    """Local eligibility for queue controls. Retry also locks and validates ancestors."""
+    return (task.status == "Failed" and task.failure_category not in NON_RETRYABLE_FAILURES
+            and task.retry_count < task.max_retries)
 
 
 def _has_ancestor_agent_loop(db: Session, *, parent_task: Task, target_agent_id: str) -> bool:
@@ -215,7 +224,7 @@ def retry_task(db: Session, *, task: Task, actor_id: str = "operator") -> Task:
         if not ancestor or ancestor.status in {"Cancelled", "CancellationRequested", "Completed"}:
             raise ValueError("Ancestor no longer accepts retries")
         ancestor_id = ancestor.parent_task_id
-    if task.failure_category in {"needs_reconciliation", "budget_exceeded", "agent_inactive", "cancelled", "permission_denied"}:
+    if task.failure_category in NON_RETRYABLE_FAILURES:
         raise ValueError("Failure requires operator resolution rather than retry")
     if task.retry_count >= task.max_retries:
         raise ValueError(f"Max retries ({task.max_retries}) reached for this task.")

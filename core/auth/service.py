@@ -10,6 +10,7 @@ from infrastructure.database.models import User, UserSession
 
 ITERATIONS = 600_000
 SESSION_HOURS = 12
+OPERATOR_ROLES = frozenset({"owner", "operator"})
 
 
 def hash_password(password: str) -> str:
@@ -61,6 +62,8 @@ def login(db: Session, username: str, password: str) -> tuple[User, str] | None:
         if user.failed_login_attempts >= 5:
             user.locked_until = now + timedelta(minutes=15)
         db.commit()
+        return None
+    if user.role not in OPERATOR_ROLES:
         return None
     user.failed_login_attempts = 0
     user.locked_until = None

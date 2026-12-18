@@ -253,10 +253,10 @@ function CommandCenterContent() {
                     {task.status}
                   </span>
                 </div>
-                {task.output_payload?.text && (
+                {task.status === "Completed" && task.output_payload?.text && (
                   <p className="mt-1.5 text-xs text-emerald-700">{task.output_payload.text}</p>
                 )}
-                {task.error_message && (
+                {task.status !== "Cancelled" && task.error_message && (
                   <p className="mt-1.5 text-xs text-amber-700">{task.error_message}</p>
                 )}
               </div>
@@ -280,7 +280,7 @@ function CommandCenterContent() {
                     <span className="text-slate-600">{ap.status}</span>
                   </div>
                   <p className="text-slate-700">{ap.reason}</p>
-                  {ap.action && <details><summary>{isAr ? "تفاصيل الإجراء" : "Action details"}</summary><p>{ap.action.objective}</p><pre className="whitespace-pre-wrap break-all">{JSON.stringify(ap.action.input, null, 2)}</pre></details>}
+                  {ap.action && <details><summary>{isAr ? "تفاصيل الإجراء" : "Action details"}</summary><p dir="auto">{ap.action.objective}</p><pre dir="ltr" className="whitespace-pre-wrap break-all">{JSON.stringify(ap.action.input, null, 2)}</pre></details>}
                   {ap.status === "Pending" && ap.action_digest && (
                     <div className="flex gap-2">
                       <button

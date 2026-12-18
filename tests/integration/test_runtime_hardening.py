@@ -232,3 +232,135 @@ def test_worker_readiness_reports_disconnection():
     run_once("ready-worker")
     response = client.get("/health")
     assert response.status_code == 200 and response.json()["worker"]["connected"]
+
+
+def test_expired_lease_excludes_worker_downtime_from_execution_budget():
+    from core.orchestration.lifecycle import LEASE_SECONDS
+    aid = agent()
+    tid = task(aid, objective="Reply with just OK.")
+    with SessionLocal() as db:
+        row = claim_next_queued_task(db, worker_id="interrupted")
+        # Model a real lease with two renewals and a long outage, not just
+        # a manually expired deadline on a newly claimed row.
+        row.heartbeat_at = now() - timedelta(seconds=LEASE_SECONDS + 60)
+        row.locked_at = row.heartbeat_at - timedelta(seconds=20)
+        row.lease_expires_at = row.heartbeat_at + timedelta(seconds=LEASE_SECONDS)
+        row.elapsed_seconds = 4
+        row.reserved_tokens = 100
+        db.commit()
+        recover_expired_leases(db)
+        db.refresh(row)
+        assert row.status == "Queued" and row.retry_count == 1
+        assert 24 <= row.elapsed_seconds <= 34
+        assert row.cumulative_prompt_tokens == 100 and row.reserved_tokens == 0
+        row.next_retry_at = now() - timedelta(seconds=1)
+        db.commit()
+    assert run_once("replacement")
+    result = get(tid)
+    assert result["status"] == "Completed" and result["retry_count"] == 1
+
+
+def test_cancel_waiting_task_closes_pending_approval():
+    aid = agent(allowed_tools=["workspace_write"], permission_classes=["Analyze", "WriteWorkspace"])
+    assert client.post("/api/v1/governance/policies", json={
+        "name": "review-write", "agent_id": aid, "allowed_classes": ["WriteWorkspace", "Analyze"],
+        "requires_approval_classes": ["WriteWorkspace"],
+    }).status_code == 201
+    tid = task(aid, requested_tool="workspace_write")
+    assert run_once("review-worker")
+    assert get(tid)["status"] == "WaitingApproval"
+    assert client.post(f"/api/v1/orchestration/tasks/{tid}/cancel").json()["status"] == "Cancelled"
+    approval, = client.get("/approvals").json()
+    assert approval["status"] == "Cancelled" and approval["decided_by"] is None
+    assert client.post(f"/approvals/{approval['id']}/decide", json={
+        "decision": "Approved", "action_digest": approval["action_digest"]
+    }).status_code == 409
+    with SessionLocal() as db:
+        assert db.query(ToolEffect).count() == 0
+
+
+def test_tool_denial_is_audited_when_execution_fails():
+    tid = task(agent(allowed_tools=[]), requested_tool="system_analyze")
+    assert run_once("denial-worker")
+    assert get(tid)["failure_category"] == "permission_denied"
+    events = client.get("/audit-events").json()
+    assert any(e["event_type"] == "permission.denied.tool_allowlist"
+               and e["resource_id"] == tid and e["outcome"] == "denied" for e in events)
+
+
+def test_queue_retry_eligibility():
+    aid = agent()
+    with SessionLocal() as db:
+        for title, status, category, attempts in [
+            ("cancelled", "Cancelled", "cancelled", 0),
+            ("rejected", "Failed", "permission_denied", 0),
+            ("exhausted", "Failed", "model_timeout", 2),
+            ("retryable", "Failed", "model_timeout", 1),
+        ]:
+            db.add(Task(agent_id=aid, title=title, objective="test", status=status,
+                        failure_category=category, retry_count=attempts, max_retries=2))
+        db.commit()
+    rows = client.get("/tasks").json()
+    assert {row["title"]: row["can_retry"] for row in rows} == {
+        "cancelled": False, "rejected": False, "exhausted": False, "retryable": True,
+    }
+
+
+def test_retry_reuses_completed_effect_at_tool_call_limit(monkeypatch):
+    import httpx
+    from core.models.gateway import ModelGateway, ModelGatewayError
+    from core.agents import runtime
+
+    aid = agent(allowed_tools=["system_analyze"], permission_classes=["Analyze"])
+    with SessionLocal() as db:
+        db.add(ResourceBudget(agent_id=aid, max_tool_calls=1))
+        db.commit()
+    tid = task(aid, requested_tool="system_analyze", objective="Reply with just OK.")
+
+    def timeout(*args, **kwargs):
+        raise ModelGatewayError("timeout") from httpx.ReadTimeout("timeout")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ModelGateway, "generate", timeout)
+        assert run_once("first")
+    with SessionLocal() as db:
+        row = db.get(Task, tid)
+        assert row.status == "Queued" and row.tool_calls == 1
+        assert db.query(ToolEffect).filter_by(task_id=tid).one().status == "Completed"
+        row.next_retry_at = now() - timedelta(seconds=1)
+        db.commit()
+    monkeypatch.setattr(runtime, "_execute_local_tool", lambda *args: pytest.fail("effect replayed"))
+    assert run_once("second")
+    assert get(tid)["status"] == "Completed"
+    with SessionLocal() as db:
+        assert db.get(Task, tid).tool_calls == 1
+
+
+def test_operator_role_is_required_at_login_and_on_each_request():
+    import secrets
+    from core.auth.service import hash_password
+    from infrastructure.database.models import User
+
+    credentials = {"username": "role-check", "password": secrets.token_urlsafe(24)}
+    with SessionLocal() as db, TestClient(app) as guest:
+        user = User(username=credentials["username"], display_name="Role check",
+                    role="viewer", password_hash=hash_password(credentials["password"]))
+        db.add(user)
+        db.commit()
+        assert guest.post("/api/v1/auth/login", json=credentials).status_code == 401
+        assert "factory_session" not in guest.cookies
+        assert db.query(UserSession).filter_by(user_id=user.id).count() == 0
+
+        user.role = "operator"
+        db.commit()
+        assert guest.post("/api/v1/auth/login", json=credentials).status_code == 200
+        assert guest.get("/agents").status_code == 200
+        user.role = "viewer"
+        db.commit()
+        assert guest.get("/agents").status_code == 401
+
+        user.role = "operator"
+        session = db.query(UserSession).filter_by(user_id=user.id).one()
+        session.expires_at = now() - timedelta(seconds=1)
+        db.commit()
+        assert guest.get("/agents").status_code == 401

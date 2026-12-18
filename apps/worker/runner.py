@@ -6,7 +6,7 @@ import socket
 import time
 from threading import Thread, Event
 from uuid import uuid4
-from core.orchestration.lifecycle import heartbeat, recover_expired_leases, LostLease
+from core.orchestration.lifecycle import HEARTBEAT_SECONDS, heartbeat, recover_expired_leases, LostLease
 
 from core.agents.runtime import execute_task
 from core.config import get_settings
@@ -41,7 +41,7 @@ def run_once(worker_id: str) -> bool:
         stop_renewal = Event()
         task_id, token, generation = task.id, task.lease_token, task.lease_generation
         def renew():
-            while not stop_renewal.wait(10):
+            while not stop_renewal.wait(HEARTBEAT_SECONDS):
                 try:
                     with SessionLocal() as renew_db:
                         heartbeat(renew_db, worker_id, task_id, token, generation)

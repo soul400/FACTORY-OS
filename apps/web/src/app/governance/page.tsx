@@ -104,7 +104,7 @@ function GovernanceContent() {
                 <span>{ap.status}</span>
               </div>
               <p className="text-slate-700">{ap.reason}</p>
-              {ap.action && <details><summary>{isAr ? "تفاصيل الإجراء" : "Action details"}</summary><p>{ap.action.objective}</p><pre className="whitespace-pre-wrap break-all">{JSON.stringify(ap.action.input, null, 2)}</pre></details>}
+              {ap.action && <details><summary>{isAr ? "تفاصيل الإجراء" : "Action details"}</summary><p dir="auto">{ap.action.objective}</p><pre dir="ltr" className="whitespace-pre-wrap break-all">{JSON.stringify(ap.action.input, null, 2)}</pre></details>}
               {ap.status === "Pending" && ap.action_digest && (
                 <div className="flex gap-2">
                   <button onClick={() => decide(ap, "Approved")} className="rounded bg-emerald-600 px-2.5 py-1 text-white">{isAr ? "موافقة" : "Approve"}</button>
