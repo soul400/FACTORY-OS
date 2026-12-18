@@ -2,11 +2,12 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { AppShell, useLang } from "@/components/AppShell";
-import { API_URL } from "@/lib/api";
+import { API_URL, apiFetch as fetch } from "@/lib/api";
 
 interface HealthState {
   status: string;
-  database: { connected: boolean; error: string | null };
+  database: { connected: boolean; error?: string | null };
+  worker: { connected: boolean };
   ollama: { is_healthy: boolean; latency_ms: number; models: string[]; error: string | null };
 }
 
@@ -31,6 +32,8 @@ interface ApprovalItem {
   permission_class: string;
   tool_name: string;
   reason: string;
+  action_digest: string | null;
+  action: { objective: string; input: Record<string, unknown> } | null;
   status: string;
 }
 
@@ -67,11 +70,11 @@ function CommandCenterContent() {
         fetch(`${API_URL}/approvals`),
         fetch(`${API_URL}/audit-events`),
       ]);
-      if (hRes.ok) setHealth(await hRes.json());
+      if (hRes.ok || hRes.status === 503) setHealth(await hRes.json());
       if (aRes.ok) {
         const aData: AgentItem[] = await aRes.json();
         setAgents(aData);
-        if (aData.length > 0 && !taskAgentId) setTaskAgentId(aData[0].id);
+        if (!aData.some(a => a.id === taskAgentId && a.lifecycle_status === "Active")) setTaskAgentId(aData.find(a => a.lifecycle_status === "Active")?.id || "");
       }
       if (tRes.ok) setTasks(await tRes.json());
       if (apRes.ok) setApprovals(await apRes.json());
@@ -97,7 +100,7 @@ function CommandCenterContent() {
         title: taskTitle.trim(),
         objective: taskObjective.trim(),
         agent_id: taskAgentId,
-        requested_tool: taskPerm === "ExternalWrite" ? "external_webhook" : "system_analyze",
+        requested_tool: taskPerm === "Read" ? "workspace_read" : "system_analyze",
         requested_permission: taskPerm,
       }),
     });
@@ -111,12 +114,13 @@ function CommandCenterContent() {
     }
   };
 
-  const handleApproval = async (id: string, decision: "Approved" | "Rejected") => {
-    await fetch(`${API_URL}/approvals/${id}/decide`, {
+  const handleApproval = async (approval: ApprovalItem, decision: "Approved" | "Rejected") => {
+    const response = await fetch(`${API_URL}/approvals/${approval.id}/decide`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ decision, decided_by: "operator" }),
+      body: JSON.stringify({ decision, action_digest: approval.action_digest }),
     });
+    if (!response.ok) { const result = await response.json(); setErrorMsg(result.detail || "Approval failed"); return; }
     await loadAll();
   };
 
@@ -180,6 +184,7 @@ function CommandCenterContent() {
         </div>
       </section>
 
+      <div className="rounded-lg border bg-white p-3 text-sm">{isAr ? "عامل التنفيذ" : "Worker"}: <span className={health?.worker?.connected ? "text-emerald-600" : "text-red-600"}>{health?.worker?.connected ? (isAr ? "متصل" : "Connected") : (isAr ? "غير متاح" : "Offline")}</span></div>
       {/* Enqueue Task */}
       <form onSubmit={handleCreateTask} className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
         <h2 className="text-base font-semibold text-slate-900">
@@ -198,7 +203,7 @@ function CommandCenterContent() {
             onChange={(e) => setTaskAgentId(e.target.value)}
             className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none"
           >
-            {agents.map((a) => (
+            {agents.filter(a => a.lifecycle_status === "Active").map((a) => (
               <option key={a.id} value={a.id}>
                 {a.name} ({a.model_name})
               </option>
@@ -211,7 +216,6 @@ function CommandCenterContent() {
           >
             <option value="Analyze">Analyze</option>
             <option value="Read">Read</option>
-            <option value="ExternalWrite">ExternalWrite ({isAr ? "بوابة موافقة" : "Approval Gate"})</option>
           </select>
         </div>
         <div className="flex flex-col sm:flex-row gap-3">
@@ -276,16 +280,17 @@ function CommandCenterContent() {
                     <span className="text-slate-600">{ap.status}</span>
                   </div>
                   <p className="text-slate-700">{ap.reason}</p>
-                  {ap.status === "Pending" && (
+                  {ap.action && <details><summary>{isAr ? "تفاصيل الإجراء" : "Action details"}</summary><p>{ap.action.objective}</p><pre className="whitespace-pre-wrap break-all">{JSON.stringify(ap.action.input, null, 2)}</pre></details>}
+                  {ap.status === "Pending" && ap.action_digest && (
                     <div className="flex gap-2">
                       <button
-                        onClick={() => handleApproval(ap.id, "Approved")}
+                        onClick={() => handleApproval(ap, "Approved")}
                         className="rounded bg-emerald-600 px-2.5 py-1 text-white hover:bg-emerald-700"
                       >
                         {isAr ? "موافقة" : "Approve"}
                       </button>
                       <button
-                        onClick={() => handleApproval(ap.id, "Rejected")}
+                        onClick={() => handleApproval(ap, "Rejected")}
                         className="rounded bg-red-600 px-2.5 py-1 text-white hover:bg-red-700"
                       >
                         {isAr ? "رفض" : "Reject"}

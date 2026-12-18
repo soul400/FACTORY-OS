@@ -11,8 +11,8 @@ client = TestClient(app)
 
 def test_phase3_virtual_company_workflow_and_analytics():
     suffix = uuid.uuid4().hex[:8]
-    ceo = client.post("/api/v1/agents", json={"name": f"ceo-{suffix}", "role": "CEO"}).json()["id"]
-    eng = client.post("/api/v1/agents", json={"name": f"eng-{suffix}", "role": "Engineer"}).json()["id"]
+    ceo = client.post("/api/v1/agents", json={"lifecycle_status": "Active", "name": f"ceo-{suffix}", "role": "CEO"}).json()["id"]
+    eng = client.post("/api/v1/agents", json={"lifecycle_status": "Active", "name": f"eng-{suffix}", "role": "Engineer"}).json()["id"]
 
     # 1. Create Virtual Company (auto-creates Organization + 3 default departments)
     comp = client.post(

@@ -5,6 +5,8 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from core.config import get_settings
+from infrastructure.database.test_guard import validated_test_database_url
+import os
 
 
 class Base(DeclarativeBase):
@@ -13,8 +15,15 @@ class Base(DeclarativeBase):
 
 def _build_engine():
     settings = get_settings()
+    if settings.app_env == "test":
+        # Unit tests can import models without opening any database.
+        if not os.environ.get("TEST_DATABASE_URL"):
+            return None
+        url = validated_test_database_url()
+    else:
+        url = settings.database_url
     return create_engine(
-        settings.database_url,
+        url,
         pool_pre_ping=True,
         future=True,
     )

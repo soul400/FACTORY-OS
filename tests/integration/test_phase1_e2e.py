@@ -13,6 +13,7 @@ client = TestClient(app)
 
 def test_phase1_end_to_end_core_proof():
     # 1. Health & PostgreSQL + Ollama discovery
+    run_once("health-worker")
     health_resp = client.get("/health")
     assert health_resp.status_code == 200
     health_data = health_resp.json()
@@ -76,7 +77,7 @@ def test_phase1_end_to_end_core_proof():
         audit = fresh_db.query(AuditEvent).filter(AuditEvent.resource_id == task_id).all()
         assert len(audit) >= 1
 
-    # 5. ExternalWrite must be blocked / held as WaitingApproval
+    # 5. Unregistered external tool must be denied
     ext_resp = client.post(
         "/tasks",
         json={
@@ -95,8 +96,6 @@ def test_phase1_end_to_end_core_proof():
     with SessionLocal() as fresh_db:
         ext_task = fresh_db.query(Task).filter(Task.id == ext_task_id).first()
         assert ext_task is not None
-        assert ext_task.status == "WaitingApproval"
+        assert ext_task.status == "Failed"
         approval = fresh_db.query(ApprovalRequest).filter(ApprovalRequest.task_id == ext_task_id).first()
-        assert approval is not None
-        assert approval.status == "Pending"
-        assert approval.permission_class == "ExternalWrite"
+        assert approval is None

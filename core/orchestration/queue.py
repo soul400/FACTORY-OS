@@ -1,11 +1,13 @@
 """Persistent PostgreSQL-backed task queue using SKIP LOCKED."""
 
-from datetime import datetime, timezone
-from sqlalchemy import asc, exists, select
+from datetime import datetime, timezone, timedelta
+from uuid import uuid4
+from sqlalchemy import asc, exists, select, or_
 from sqlalchemy.orm import Session, aliased
 
 from core.observability.audit import record_audit_event
-from infrastructure.database.models import Task, TaskDependency
+from infrastructure.database.models import Task, TaskDependency, Agent
+from core.orchestration.lifecycle import LEASE_SECONDS
 
 
 def enqueue_task(
@@ -19,7 +21,11 @@ def enqueue_task(
     requested_permission: str | None = None,
     input_payload: dict | None = None,
     workspace_id: str | None = None,
+    commit: bool = True,
 ) -> Task:
+    agent = db.get(Agent, agent_id)
+    if not agent or agent.lifecycle_status != "Active":
+        raise ValueError("Agent must be Active to receive tasks")
     task = Task(
         title=title,
         objective=objective,
@@ -32,8 +38,7 @@ def enqueue_task(
         input_payload=input_payload or {},
     )
     db.add(task)
-    db.commit()
-    db.refresh(task)
+    db.flush()
 
     record_audit_event(
         db,
@@ -44,7 +49,11 @@ def enqueue_task(
         resource_id=task.id,
         outcome="success",
         details={"agent_id": agent_id, "title": title, "priority": priority},
+        commit=False,
     )
+    if commit:
+        db.commit()
+        db.refresh(task)
     return task
 
 
@@ -58,7 +67,8 @@ def claim_next_queued_task(db: Session, *, worker_id: str) -> Task | None:
     )
     stmt = (
         select(Task)
-        .where(Task.status == "Queued", ~unmet_dep)
+        .where(Task.status == "Queued", ~unmet_dep,
+               or_(Task.next_retry_at.is_(None), Task.next_retry_at <= datetime.now(timezone.utc)))
         .order_by(asc(Task.priority), asc(Task.created_at))
         .with_for_update(skip_locked=True)
         .limit(1)
@@ -72,6 +82,11 @@ def claim_next_queued_task(db: Session, *, worker_id: str) -> Task | None:
     task.locked_by = worker_id
     task.locked_at = now
     task.started_at = task.started_at or now
+    task.lease_token = str(uuid4())
+    task.lease_generation += 1
+    task.heartbeat_at = now
+    task.lease_expires_at = now + timedelta(seconds=LEASE_SECONDS)
+    task.next_retry_at = None
     db.commit()
     db.refresh(task)
     return task

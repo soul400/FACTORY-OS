@@ -41,3 +41,19 @@ pnpm --dir apps\web start
 .\.venv\Scripts\pytest.exe -v
 pnpm --dir apps\web build
 ```
+
+## Package A — runtime hardening (local development)
+
+The additive Alembic revision is `0008_runtime_hardening`.
+See [implementation and acceptance notes](docs/PACKAGE_A_IMPLEMENTATION.md)
+before upgrading an existing installation. Back up and verify restore on a
+separate database first. The operator must bootstrap using a private
+`BOOTSTRAP_SECRET` of at least 32 characters, then log in from the web UI.
+
+Integration tests are isolated from production. Set `TEST_DATABASE_URL`
+to a PostgreSQL database named exactly `factory_os_test`, with a dedicated
+non-admin role named `factory_os_tester`. Never grant that role access to
+`factory_os`. With no test URL, integration tests skip and unit tests
+remain disconnected. By default integration tests substitute only the
+Ollama model adapter; set `FACTORY_TEST_REAL_OLLAMA=1` to use an installed
+local Ollama model. The API and worker always execute against the test DB.

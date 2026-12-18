@@ -153,9 +153,10 @@ def run_company_workflow(db: Session, *, workflow: CompanyWorkflow) -> list[str]
             objective=step.get("objective", "Execute workflow step."),
             agent_id=step["agent_id"],
             input_payload={"company_id": workflow.company_id, "workflow_id": workflow.id, "step": idx},
+            commit=False,
         )
         if prev_task_id:
-            add_task_dependency(db, task_id=task.id, depends_on_task_id=prev_task_id)
+            add_task_dependency(db, task_id=task.id, depends_on_task_id=prev_task_id, commit=False)
         created_task_ids.append(task.id)
         prev_task_id = task.id
 

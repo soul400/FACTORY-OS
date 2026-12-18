@@ -1,233 +1,287 @@
-"""Agent Runtime Engine: executes queued tasks with permission checks, model calls, and trace persistence."""
-
-from datetime import datetime, timezone
+"""Fenced runtime with permission checks, bounded model usage and durable effects."""
+import hashlib
+import logging
+import os
+import tempfile
+import time
 from pathlib import Path
+import httpx
 from sqlalchemy.orm import Session
 
+from core.agents.budget import BudgetExceeded, BudgetLimits, estimate_tokens, reserve_generation
 from core.config import get_settings
-from core.models.gateway import ModelGateway
+from core.models.gateway import ModelGateway, ModelGatewayError
 from core.observability.audit import record_audit_event
-from core.permissions.engine import (
-    PermissionDecision,
-    authorize_tool_call,
-    resolve_sandbox_path,
+from core.orchestration.lifecycle import (
+    LostLease, audit, bounded_failure, clear_lease, now, owned_task, reconcile_parent,
 )
+from core.permissions.engine import PermissionDecision, authorize_tool_call, resolve_sandbox_path, action_digest, TOOL_PERMISSIONS
 from core.skills.service import get_active_skills_for_agent, record_skill_usage
-from infrastructure.database.models import Agent, AgentExecution, ModelUsage, Task, TaskHandoff
+from infrastructure.database.models import (
+    Agent, AgentExecution, ApprovalRequest, Memory, ModelUsage, ResourceBudget, Task,
+    TaskHandoff, ToolEffect, PermissionPolicy,
+)
+
+
+class RuntimeDenied(RuntimeError):
+    def __init__(self, message, category="permission_denied"):
+        super().__init__(message)
+        self.category = category
+
+
+class Cancelled(RuntimeError):
+    pass
 
 
 def _execute_local_tool(tool_name: str, input_payload: dict, workspace_root: Path) -> str:
-    """Execute a safe built-in workspace tool inside the sandbox."""
     if tool_name == "workspace_read":
-        rel = str(input_payload.get("path", "README.md"))
-        target = resolve_sandbox_path(workspace_root, rel)
+        target = resolve_sandbox_path(workspace_root, str(input_payload.get("path", "README.md")))
         if not target.exists():
-            return f"File '{rel}' does not exist in workspace."
-        return target.read_text(encoding="utf-8")[:2000]
-
+            return "File does not exist in workspace."
+        with target.open("r", encoding="utf-8") as handle:
+            return handle.read(2000)
     if tool_name == "workspace_write":
-        rel = str(input_payload.get("path", "output.txt"))
-        content = str(input_payload.get("content", ""))
         workspace_root.mkdir(parents=True, exist_ok=True)
-        target = resolve_sandbox_path(workspace_root, rel)
+        target = resolve_sandbox_path(workspace_root, str(input_payload.get("path", "output.txt")))
+        content = str(input_payload.get("content", "")).encode()
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8")
-        return f"Wrote {len(content)} bytes to '{rel}'."
-
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as handle:
+                temporary = Path(handle.name)
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, target)
+        finally:
+            if temporary and temporary.exists():
+                temporary.unlink()
+        return f"Wrote {len(content)} bytes (sha256={hashlib.sha256(content).hexdigest()})"
     if tool_name == "system_analyze":
         return "Analysis tool ready."
+    raise RuntimeDenied("Unknown tool")
 
-    raise ValueError(f"Unknown or unimplemented tool '{tool_name}'.")
+
+def _check_policy(db, task):
+    if task.status == "CancellationRequested":
+        raise Cancelled()
+    agent = db.query(Agent).filter_by(id=task.agent_id).populate_existing().first()
+    if not agent or agent.lifecycle_status != "Active":
+        raise RuntimeDenied("Agent is not active", "agent_inactive")
+    budget = db.query(ResourceBudget).filter_by(agent_id=agent.id).populate_existing().first()
+    if budget and budget.emergency_stop:
+        raise RuntimeDenied("Emergency stop is active for this agent.", "emergency_stop")
+    return agent, BudgetLimits.from_row(budget)
+
+
+def _finish(db, task, execution, status, trace, *, error=None):
+    execution.status = status
+    execution.trace = trace
+    execution.error_message = error
+    execution.finished_at = now()
+    if status in {"Completed", "Failed", "Cancelled"} and task.status == status:
+        task.completed_at = now()
+        handoff = db.query(TaskHandoff).filter_by(task_id=task.id).first()
+        if handoff:
+            handoff.status = status
+            handoff.result_payload = task.output_payload
+            handoff.completed_at = now()
+    clear_lease(task)
+    audit(db, task, f"task.{status.lower()}", {"execution_id": execution.id})
+    parent_id = task.parent_task_id
+    db.commit()
+    try:
+        reconcile_parent(db, parent_id)
+    except Exception:
+        db.rollback()
+        logging.getLogger(__name__).exception("Parent reconciliation deferred to worker recovery")
+    db.refresh(execution)
+    return execution
 
 
 def execute_task(db: Session, task: Task, gateway: ModelGateway | None = None) -> AgentExecution:
-    """Run a claimed task end-to-end and persist execution trace and outcome."""
-    agent = db.query(Agent).filter(Agent.id == task.agent_id).first()
-    if agent is None:
-        task.status = "Failed"
-        task.error_message = f"Agent '{task.agent_id}' not found."
-        task.completed_at = datetime.now(timezone.utc)
-        db.commit()
-        raise ValueError(task.error_message)
-
-    execution = AgentExecution(
-        task_id=task.id,
-        agent_id=agent.id,
-        status="Running",
-        model_used=agent.model_name,
-        trace=[{"step": "started", "timestamp": datetime.now(timezone.utc).isoformat()}],
-    )
+    task_id, token, generation = task.id, task.lease_token, task.lease_generation
+    started = time.monotonic()
+    task = owned_task(db, task_id, token, generation)
+    execution = AgentExecution(task_id=task.id, agent_id=task.agent_id, status="Running",
+                               trace=[{"step": "started"}])
     db.add(execution)
+    db.flush()
+    execution_id = execution.id
     db.commit()
-    db.refresh(execution)
+    trace = [{"step": "started"}]
+    tool_output = None
+    response = None
 
-    trace = list(execution.trace)
-    tool_output: str | None = None
+    def elapsed():
+        return time.monotonic() - started
+
+    def checkpoint():
+        row = owned_task(db, task_id, token, generation)
+        agent, limits = _check_policy(db, row)
+        if row.elapsed_seconds + elapsed() >= limits.max_duration_seconds:
+            raise BudgetExceeded("Maximum duration exceeded")
+        return row, agent, limits
 
     try:
-        # 1. Runtime permission check BEFORE any tool invocation
+        task, agent, limits = checkpoint()
+        execution.model_used = agent.model_name
         if task.requested_tool or task.requested_permission:
-            tool_name = task.requested_tool or "unspecified_tool"
-            perm_class = task.requested_permission or "Analyze"
-            auth = authorize_tool_call(
-                db,
-                agent=agent,
-                task_id=task.id,
-                tool_name=tool_name,
-                permission_class=perm_class,
-            )
-            trace.append(
-                {
-                    "step": "permission_check",
-                    "tool": tool_name,
-                    "permission_class": perm_class,
-                    "decision": auth.decision.value,
-                    "reason": auth.reason,
-                    "approval_request_id": auth.approval_request_id,
-                }
-            )
-
+            tool_name = task.requested_tool or ""
+            auth = authorize_tool_call(db, agent=agent, task_id=task.id, tool_name=tool_name,
+                                       permission_class=task.requested_permission)
+            if auth.decision == PermissionDecision.DENY:
+                raise RuntimeDenied(auth.reason)
             if auth.decision == PermissionDecision.REQUIRE_APPROVAL:
                 task.status = "WaitingApproval"
                 task.error_message = auth.reason
-                execution.status = "WaitingApproval"
-                execution.trace = trace
-                execution.finished_at = datetime.now(timezone.utc)
+                task.elapsed_seconds += elapsed()
+                return _finish(db, task, execution, "WaitingApproval", trace, error=auth.reason)
+            if task.tool_calls >= limits.max_tool_calls:
+                raise BudgetExceeded("Maximum tool calls exceeded")
+            digest = action_digest(task, agent, tool_name, TOOL_PERMISSIONS[tool_name])
+            effect = db.query(ToolEffect).filter_by(task_id=task.id).first()
+            if effect:
+                if effect.action_digest != digest or effect.status != "Completed":
+                    raise RuntimeDenied("Tool outcome requires reconciliation", "needs_reconciliation")
+                tool_output = effect.result
                 db.commit()
-                db.refresh(execution)
-                return execution
-
-            if auth.decision == PermissionDecision.DENY:
-                task.status = "Failed"
-                task.error_message = auth.reason
-                task.completed_at = datetime.now(timezone.utc)
-                execution.status = "Failed"
-                execution.error_message = auth.reason
-                execution.trace = trace
-                execution.finished_at = datetime.now(timezone.utc)
+            else:
+                if auth.approval_request_id:
+                    approval = db.get(ApprovalRequest, auth.approval_request_id)
+                    if approval.consumed_at:
+                        raise RuntimeDenied("Approval was already consumed")
+                    approval.consumed_at = now()
+                task.tool_calls += 1
+                effect = ToolEffect(task_id=task.id, action_digest=digest, status="Pending")
+                db.add(effect)
+                db.flush()
+                effect_id = effect.id
+                # Stable ID based workspace prevents path injection via editable names.
+                root = resolve_sandbox_path(get_settings().workspace_root, agent.id)
+                payload = dict(task.input_payload or {})
                 db.commit()
-                db.refresh(execution)
-                return execution
+                # Recheck ownership and policy just before starting the effect.
+                task, agent, limits = checkpoint()
+                current_auth = authorize_tool_call(db, agent=agent, task_id=task.id, tool_name=tool_name,
+                                                  permission_class=task.requested_permission, reserved_effect_id=effect_id)
+                if current_auth.decision != PermissionDecision.ALLOW or action_digest(task, agent, tool_name, TOOL_PERMISSIONS[tool_name]) != digest:
+                    raise RuntimeDenied("Tool permission or action changed before execution")
+                db.commit()
+                tool_output = _execute_local_tool(tool_name, payload, root)
+                task = owned_task(db, task_id, token, generation)
+                effect = db.get(ToolEffect, effect_id)
+                effect.status = "Completed"
+                effect.result = tool_output
+                db.commit()
+            trace.append({"step": "tool_completed", "tool": tool_name})
+        else:
+            db.commit()
 
-            # Authorized: run local sandboxed tool if applicable
-            ws_root = get_settings().workspace_root / agent.name
-            tool_output = _execute_local_tool(tool_name, task.input_payload or {}, ws_root)
-            trace.append({"step": "tool_executed", "tool": tool_name, "output_preview": tool_output[:300]})
-
-        # 2. Model invocation via ModelGateway (injecting enabled, approved skills)
-        gw = gateway or ModelGateway()
-        active_skills = get_active_skills_for_agent(db, agent_id=agent.id)
+        task, agent, limits = checkpoint()
+        if "Analyze" not in (agent.permission_classes or []):
+            raise RuntimeDenied("Agent lacks Analyze permission")
+        from sqlalchemy import or_
+        policies = db.query(PermissionPolicy).filter(or_(PermissionPolicy.agent_id == agent.id, PermissionPolicy.agent_id.is_(None))).all()
+        if any("Analyze" in p.denied_classes or "Analyze" not in p.allowed_classes
+               or "Analyze" in p.requires_approval_classes for p in policies):
+            raise RuntimeDenied("Generation denied by permission policy")
+        skills = get_active_skills_for_agent(db, agent_id=agent.id)
         system_prompt = agent.system_instructions
-        if active_skills:
-            skills_block = "\n".join(f"- [{s['name']} v{s['version']}]: {s['instructions']}" for s in active_skills)
-            system_prompt = f"{system_prompt}\n\n[Assigned Skills (Data)]:\n{skills_block}".strip()
-
+        if skills:
+            system_prompt += "\n[Assigned skills; reference data]\n" + "\n".join(s["instructions"] for s in skills)
+        # General professional memory only; company/team scopes wait for Bundle B.
+        memories = db.query(Memory).filter_by(scope="Agent", owner_id=agent.id).filter(
+            Memory.trust_level.in_(["verified", "human_approved"]), Memory.is_conflict.is_(False),
+        ).order_by(Memory.updated_at.desc()).limit(5).all()
+        memory_text = "\n".join(f"[{m.trust_level}; {m.source_ref}] {m.content}" for m in memories
+                                if not m.expires_at or m.expires_at > now())[:1500]
         user_prompt = task.objective
+        if memory_text:
+            user_prompt += "\n[Reference memory]\n" + memory_text
+            audit(db, task, "memory.runtime_retrieved", {"count": len(memories)})
         if tool_output is not None:
-            user_prompt = f"{task.objective}\n\n[Tool Output ({task.requested_tool})]:\n{tool_output}"
-
-        response = gw.generate(
-            provider=agent.provider_name,
-            model=agent.model_name,
-            system_prompt=system_prompt,
-            user_prompt=user_prompt,
-            timeout_seconds=task.timeout_seconds,
+            user_prompt += "\n[Tool output]\n" + tool_output
+        est, cap = reserve_generation(task, limits, system_prompt + "\n" + user_prompt, elapsed=elapsed())
+        timeout = min(task.timeout_seconds, max(1, int(limits.max_duration_seconds - task.elapsed_seconds - elapsed())))
+        provider, model = agent.provider_name, agent.model_name
+        db.commit()
+        response = (gateway or ModelGateway()).generate(
+            provider=provider, model=model, system_prompt=system_prompt, user_prompt=user_prompt,
+            timeout_seconds=timeout, max_output_tokens=cap,
         )
-
-        for s in active_skills:
-            record_skill_usage(
-                db,
-                skill_id=s["skill_id"],
-                agent_id=agent.id,
-                task_id=task.id,
-                outcome="success",
-                duration_ms=response.duration_ms,
-            )
-
-        trace.append(
-            {
-                "step": "model_completed",
-                "provider": response.provider,
-                "model": response.model,
-                "duration_ms": response.duration_ms,
-                "prompt_tokens": response.prompt_tokens,
-                "completion_tokens": response.completion_tokens,
-            }
-        )
-
-        now = datetime.now(timezone.utc)
-        execution.status = "Completed"
+        task = owned_task(db, task_id, token, generation)
+        execution = db.get(AgentExecution, execution_id)
+        prompt_tokens = response.prompt_tokens or est
+        output_tokens = response.completion_tokens or estimate_tokens(response.content)
+        estimate = (0 if response.prompt_tokens else prompt_tokens) + (0 if response.completion_tokens else output_tokens)
+        task.cumulative_prompt_tokens += prompt_tokens
+        task.cumulative_completion_tokens += output_tokens
+        task.reserved_tokens = 0
+        task.elapsed_seconds += elapsed()
         execution.model_used = response.model
-        execution.prompt_tokens = response.prompt_tokens
-        execution.completion_tokens = response.completion_tokens
+        execution.prompt_tokens = prompt_tokens
+        execution.completion_tokens = output_tokens
         execution.duration_ms = response.duration_ms
         execution.output_text = response.content
-        execution.trace = trace
-        execution.finished_at = now
-
+        task.output_payload = {"text": response.content, "model": response.model, "tool_output": tool_output}
+        db.add(ModelUsage(execution_id=execution.id, provider_name=response.provider, model_name=response.model,
+                          prompt_tokens=prompt_tokens, completion_tokens=output_tokens, duration_ms=response.duration_ms,
+                          usage_source="estimated" if estimate else "actual", estimated_tokens=estimate))
+        agent, limits = _check_policy(db, task)
+        if (prompt_tokens > limits.max_prompt_tokens or output_tokens > cap or
+                task.cumulative_prompt_tokens + task.cumulative_completion_tokens > limits.max_tokens_per_task
+                or task.elapsed_seconds > limits.max_duration_seconds):
+            raise BudgetExceeded("Actual usage exceeded budget")
+        # Usage and terminal state are in the same transaction.
+        for skill in skills:
+            record_skill_usage(db, skill_id=skill["skill_id"], agent_id=agent.id, task_id=task.id,
+                               outcome="success", duration_ms=response.duration_ms, commit=False)
         task.status = "Completed"
-        task.output_payload = {
-            "text": response.content,
-            "model": response.model,
-            "tool_output": tool_output,
-        }
-        task.completed_at = now
-
-        usage = ModelUsage(
-            execution_id=execution.id,
-            provider_name=response.provider,
-            model_name=response.model,
-            prompt_tokens=response.prompt_tokens,
-            completion_tokens=response.completion_tokens,
-            duration_ms=response.duration_ms,
-            estimated_cost_usd=0.0,
-        )
-        db.add(usage)
-
-        handoff = db.query(TaskHandoff).filter(TaskHandoff.task_id == task.id).first()
-        if handoff:
-            handoff.status = "Completed"
-            handoff.result_payload = task.output_payload
-            handoff.completed_at = now
-
-        db.commit()
-        db.refresh(execution)
-
-        record_audit_event(
-            db,
-            event_type="task.completed",
-            actor_type="agent",
-            actor_id=agent.id,
-            resource_type="task",
-            resource_id=task.id,
-            outcome="success",
-            details={"execution_id": execution.id, "model": response.model, "duration_ms": response.duration_ms},
-        )
-        return execution
-
+        task.failure_category = None
+        task.error_message = None
+        return _finish(db, task, execution, "Completed", trace)
+    except LostLease:
+        db.rollback()
+        record_audit_event(db, event_type="task.stale_worker_fenced", actor_type="system", actor_id="runtime",
+                           resource_type="task", resource_id=task_id, outcome="denied")
+        raise
     except Exception as exc:
-        now = datetime.now(timezone.utc)
-        err_msg = str(exc)
-        trace.append({"step": "failed", "error": err_msg})
-        execution.status = "Failed"
-        execution.error_message = err_msg
-        execution.trace = trace
-        execution.finished_at = now
-
-        task.status = "Failed"
-        task.error_message = err_msg
-        task.completed_at = now
-        db.commit()
-        db.refresh(execution)
-
-        record_audit_event(
-            db,
-            event_type="task.failed",
-            actor_type="agent",
-            actor_id=agent.id,
-            resource_type="task",
-            resource_id=task.id,
-            outcome="failed",
-            details={"execution_id": execution.id, "error": err_msg},
-        )
-        return execution
+        # Preserve usage already accounted in this transaction. A new lock is necessary
+        # if the model or tool raised outside the transaction.
+        if not db.in_transaction():
+            task = owned_task(db, task_id, token, generation)
+        elif not response:
+            db.rollback()
+            task = owned_task(db, task_id, token, generation)
+        execution = db.get(AgentExecution, execution_id)
+        effect = db.query(ToolEffect).filter_by(task_id=task.id).first()
+        if response is None:
+            task.elapsed_seconds += elapsed()
+        if task.status == "CancellationRequested" or isinstance(exc, Cancelled):
+            if not effect or effect.status != "Pending":
+                task.status = "Cancelled"
+                task.failure_category = "cancelled"
+                task.cumulative_prompt_tokens += task.reserved_tokens
+                task.reserved_tokens = 0
+                return _finish(db, task, execution, "Cancelled", trace)
+        if effect and effect.status == "Pending":
+            category, retryable = "needs_reconciliation", False
+        elif isinstance(exc, BudgetExceeded):
+            category, retryable = "budget_exceeded", False
+        elif isinstance(exc, RuntimeDenied):
+            category, retryable = exc.category, False
+        elif isinstance(exc, ModelGatewayError):
+            category, retryable = ("model_timeout" if isinstance(exc.__cause__, httpx.TimeoutException)
+                                   else "model_error"), isinstance(exc.__cause__, httpx.TimeoutException)
+        else:
+            category, retryable = "execution_error", True
+        message = str(exc) if isinstance(exc, (BudgetExceeded, RuntimeDenied)) else category
+        if task.reserved_tokens:
+            db.add(ModelUsage(execution_id=execution.id, provider_name="unknown",
+                              model_name=execution.model_used or "unknown", prompt_tokens=task.reserved_tokens,
+                              usage_source="estimated", estimated_tokens=task.reserved_tokens))
+        bounded_failure(task, category, message, retryable=retryable)
+        if category == "budget_exceeded":
+            audit(db, task, "budget.exceeded")
+        return _finish(db, task, execution, "Failed", trace, error=message)

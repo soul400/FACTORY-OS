@@ -17,7 +17,11 @@ target_metadata = Base.metadata
 
 
 def get_url() -> str:
-    return get_settings().database_url
+    settings = get_settings()
+    if settings.app_env == "test":
+        from infrastructure.database.test_guard import validated_test_database_url
+        return validated_test_database_url()
+    return settings.database_url
 
 
 def run_migrations_offline() -> None:
@@ -41,6 +45,10 @@ def run_migrations_online() -> None:
         poolclass=pool.NullPool,
     )
     with connectable.connect() as connection:
+        if get_settings().app_env == "test":
+            from infrastructure.database.test_guard import assert_test_connection
+            assert_test_connection(connection)
+            connection.rollback()  # end validation transaction before Alembic manages its own
         context.configure(connection=connection, target_metadata=target_metadata)
         with context.begin_transaction():
             context.run_migrations()

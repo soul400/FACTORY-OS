@@ -64,8 +64,8 @@ def test_gate2_agent_versioning_compare_rollback_and_activate():
 def test_gate2_organization_hierarchy_and_cycle_prevention():
     suffix = uuid.uuid4().hex[:8]
     # Create two agents
-    a1 = client.post("/api/v1/agents", json={"name": f"mgr-{suffix}", "role": "Manager"}).json()["id"]
-    a2 = client.post("/api/v1/agents", json={"name": f"emp-{suffix}", "role": "Specialist"}).json()["id"]
+    a1 = client.post("/api/v1/agents", json={"lifecycle_status": "Active", "name": f"mgr-{suffix}", "role": "Manager"}).json()["id"]
+    a2 = client.post("/api/v1/agents", json={"lifecycle_status": "Active", "name": f"emp-{suffix}", "role": "Specialist"}).json()["id"]
 
     # Create org -> dept -> team -> position
     org = client.post("/api/v1/organizations", json={"name": f"Org-{suffix}", "description": "Test org"})

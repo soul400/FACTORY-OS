@@ -11,13 +11,13 @@ client = TestClient(app)
 
 def test_gate5_destructive_approval_and_emergency_stop():
     suffix = uuid.uuid4().hex[:8]
-    agent_id = client.post("/api/v1/agents", json={"name": f"gov-agent-{suffix}", "role": "Operator"}).json()["id"]
+    agent_id = client.post("/api/v1/agents", json={"lifecycle_status": "Active", "name": f"gov-agent-{suffix}", "role": "Operator"}).json()["id"]
 
     # Drain queue
     while run_once("gate5-drain"):
         pass
 
-    # 1. DestructiveOperations must be held as WaitingApproval
+    # 1. Unregistered destructive operation is denied
     t_dest = client.post(
         "/tasks",
         json={
@@ -29,7 +29,7 @@ def test_gate5_destructive_approval_and_emergency_stop():
         },
     ).json()["id"]
     assert run_once("gate5-worker") is True
-    assert client.get(f"/tasks/{t_dest}").json()["status"] == "WaitingApproval"
+    assert client.get(f"/tasks/{t_dest}").json()["status"] == "Failed"
 
     # 2. Emergency stop blocks tool execution
     stop_res = client.post("/api/v1/governance/emergency-stop", json={"agent_id": agent_id, "stop": True, "reason": "Test stop"})
@@ -54,7 +54,7 @@ def test_gate5_destructive_approval_and_emergency_stop():
 
 def test_gate5_evaluation_engine_separates_automated_and_human():
     suffix = uuid.uuid4().hex[:8]
-    agent_id = client.post("/api/v1/agents", json={"name": f"eval-agent-{suffix}", "role": "Analyst"}).json()["id"]
+    agent_id = client.post("/api/v1/agents", json={"lifecycle_status": "Active", "name": f"eval-agent-{suffix}", "role": "Analyst"}).json()["id"]
 
     while run_once("gate5-eval-drain"):
         pass
