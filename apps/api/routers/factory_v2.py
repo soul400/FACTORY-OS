@@ -786,7 +786,8 @@ def assign_skill(payload: SkillGrant, request: Request, db=Depends(get_db)):
         or ref.company_id != p.company_id
         or ref.kind != "skill"
         or ref.state != "Approved"
-        or ref.unit_id not in s.ancestors(db, p.unit_id)
+        or ref.unit_id not in s.ancestors(db, p.unit_id) + [p.assignment_id]
+        or ref.assignment_id not in {None, p.assignment_id}
         or s.digest_reference(db, ref) != ref.digest
     ):
         raise HTTPException(409, "Approved skill in scope required")

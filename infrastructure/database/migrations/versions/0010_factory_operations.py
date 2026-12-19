@@ -78,6 +78,7 @@ def upgrade():
       SELECT organization_id INTO org FROM virtual_companies WHERE id=NEW.company_id AND scope_kind='INTERNAL_FACTORY';
       IF NOT FOUND THEN RAISE EXCEPTION 'Internal scope required' USING ERRCODE='23514'; END IF;
       IF TG_OP='UPDATE' AND (NEW.id,NEW.company_id,NEW.kind,NEW.code,NEW.parent_id) IS DISTINCT FROM (OLD.id,OLD.company_id,OLD.kind,OLD.code,OLD.parent_id) THEN RAISE EXCEPTION 'Unit identity is immutable' USING ERRCODE='23514'; END IF;
+      IF NEW.kind<>'assignment' AND EXISTS(SELECT 1 FROM factory_placements WHERE assignment_id=NEW.id) THEN RAISE EXCEPTION 'Unit identity collides with assignment' USING ERRCODE='23514'; END IF;
       IF NEW.kind='factory' THEN
         IF NEW.id<>NEW.company_id OR NEW.parent_id IS NOT NULL THEN RAISE EXCEPTION 'Invalid factory root' USING ERRCODE='23514'; END IF;
       ELSE
@@ -85,7 +86,7 @@ def upgrade():
         IF NOT FOUND OR NEW.parent_id=NEW.id THEN RAISE EXCEPTION 'Invalid parent' USING ERRCODE='23514'; END IF;
         IF NEW.kind='department' THEN SELECT organization_id INTO origin_org FROM departments WHERE id=NEW.id; IF parent_kind<>'factory' THEN RAISE EXCEPTION 'Department parent'; END IF;
         ELSIF NEW.kind='team' THEN SELECT organization_id INTO origin_org FROM teams WHERE id=NEW.id AND department_id=NEW.parent_id; IF parent_kind<>'department' THEN RAISE EXCEPTION 'Team parent'; END IF;
-        ELSIF NEW.kind='assignment' THEN SELECT v.organization_id INTO origin_org FROM company_assignments a JOIN virtual_companies v ON v.id=a.company_id WHERE a.id=NEW.id AND a.company_id=NEW.company_id; IF parent_kind NOT IN ('department','team') THEN RAISE EXCEPTION 'Assignment parent'; END IF;
+        ELSIF NEW.kind='assignment' THEN SELECT v.organization_id INTO origin_org FROM company_assignments a JOIN virtual_companies v ON v.id=a.company_id JOIN factory_placements p ON p.assignment_id=a.id AND p.company_id=a.company_id AND p.unit_id=NEW.parent_id WHERE a.id=NEW.id AND a.company_id=NEW.company_id; IF parent_kind NOT IN ('department','team') THEN RAISE EXCEPTION 'Assignment parent'; END IF;
         ELSE SELECT organization_id INTO origin_org FROM positions WHERE id=NEW.id AND (team_id=NEW.parent_id OR (team_id IS NULL AND department_id=NEW.parent_id)); IF parent_kind NOT IN ('department','team') THEN RAISE EXCEPTION 'Position parent'; END IF;
         END IF;
         IF origin_org IS DISTINCT FROM org THEN RAISE EXCEPTION 'Organizational scope mismatch' USING ERRCODE='23514'; END IF;
@@ -112,6 +113,8 @@ def upgrade():
         )
     op.execute(
         """CREATE FUNCTION factory_placement_guard() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+      PERFORM pg_advisory_xact_lock(1020241001);
+      IF EXISTS(SELECT 1 FROM factory_units WHERE id=NEW.assignment_id AND (kind<>'assignment' OR company_id<>NEW.company_id OR parent_id IS DISTINCT FROM NEW.unit_id)) THEN RAISE EXCEPTION 'Assignment unit identity mismatch' USING ERRCODE='23514'; END IF;
       IF NOT EXISTS(SELECT 1 FROM factory_units WHERE id=NEW.unit_id AND company_id=NEW.company_id AND kind IN ('department','team') AND NOT archived) THEN RAISE EXCEPTION 'Invalid placement' USING ERRCODE='23514'; END IF;
       IF NEW.position_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM factory_units WHERE id=NEW.position_id AND company_id=NEW.company_id AND kind='position' AND parent_id=NEW.unit_id AND NOT archived) THEN RAISE EXCEPTION 'Invalid position' USING ERRCODE='23514'; END IF;
       RETURN NEW; END $$"""
@@ -121,7 +124,7 @@ def upgrade():
     )
     op.execute(
         """CREATE FUNCTION factory_skill_scope_guard() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
-      IF NOT EXISTS(WITH RECURSIVE path AS (SELECT u.id,u.parent_id FROM factory_units u JOIN factory_placements p ON p.unit_id=u.id WHERE p.assignment_id=NEW.assignment_id UNION ALL SELECT u.id,u.parent_id FROM factory_units u JOIN path p ON u.id=p.parent_id) SELECT 1 FROM factory_references r JOIN factory_placements p ON p.assignment_id=NEW.assignment_id WHERE r.id=NEW.reference_id AND r.company_id=NEW.company_id AND p.company_id=NEW.company_id AND r.kind='skill' AND r.unit_id IN (SELECT id FROM path)) THEN RAISE EXCEPTION 'Skill grant scope mismatch' USING ERRCODE='23514'; END IF; RETURN NEW; END $$"""
+      IF NOT EXISTS(WITH RECURSIVE path AS (SELECT u.id,u.parent_id FROM factory_units u JOIN factory_placements p ON p.unit_id=u.id WHERE p.assignment_id=NEW.assignment_id UNION ALL SELECT u.id,u.parent_id FROM factory_units u JOIN path p ON u.id=p.parent_id) SELECT 1 FROM factory_references r JOIN factory_placements p ON p.assignment_id=NEW.assignment_id WHERE r.id=NEW.reference_id AND r.company_id=NEW.company_id AND p.company_id=NEW.company_id AND r.kind='skill' AND (r.assignment_id IS NULL OR r.assignment_id=NEW.assignment_id) AND (r.unit_id IN (SELECT id FROM path) OR r.unit_id=NEW.assignment_id)) THEN RAISE EXCEPTION 'Skill grant scope mismatch' USING ERRCODE='23514'; END IF; RETURN NEW; END $$"""
     )
     op.execute(
         "CREATE TRIGGER trg_factory_skill_scope BEFORE INSERT OR UPDATE ON factory_skill_grants FOR EACH ROW EXECUTE FUNCTION factory_skill_scope_guard()"
@@ -132,7 +135,7 @@ def upgrade():
         IF NEW.skill_version_id IS NOT NULL OR NOT EXISTS(SELECT 1 FROM company_memories m WHERE m.id=NEW.memory_id AND m.company_id=NEW.company_id AND m.assignment_id IS NOT DISTINCT FROM NEW.assignment_id) THEN RAISE EXCEPTION 'Knowledge scope mismatch' USING ERRCODE='23514'; END IF;
       ELSE IF NEW.memory_id IS NOT NULL OR NEW.skill_version_id IS NULL THEN RAISE EXCEPTION 'Skill version required' USING ERRCODE='23514'; END IF; END IF;
       IF NEW.previous_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM factory_references r WHERE r.id=NEW.previous_id AND r.company_id=NEW.company_id AND r.unit_id=NEW.unit_id AND r.kind=NEW.kind) THEN RAISE EXCEPTION 'Prior revision scope mismatch' USING ERRCODE='23514'; END IF;
-      IF NEW.assignment_id IS NOT NULL AND NOT EXISTS(WITH RECURSIVE path AS (SELECT u.id,u.parent_id FROM factory_units u JOIN factory_placements p ON p.unit_id=u.id WHERE p.assignment_id=NEW.assignment_id AND p.company_id=NEW.company_id UNION ALL SELECT u.id,u.parent_id FROM factory_units u JOIN path p ON u.id=p.parent_id) SELECT 1 FROM path WHERE id=NEW.unit_id) THEN RAISE EXCEPTION 'Reference assignment mismatch' USING ERRCODE='23514'; END IF;
+      IF NEW.assignment_id IS NOT NULL AND NOT EXISTS(WITH RECURSIVE path AS (SELECT u.id,u.parent_id FROM factory_units u JOIN factory_placements p ON p.unit_id=u.id WHERE p.assignment_id=NEW.assignment_id AND p.company_id=NEW.company_id UNION ALL SELECT u.id,u.parent_id FROM factory_units u JOIN path p ON u.id=p.parent_id) SELECT 1 FROM path WHERE id=NEW.unit_id OR NEW.unit_id=NEW.assignment_id) THEN RAISE EXCEPTION 'Reference assignment mismatch' USING ERRCODE='23514'; END IF;
       RETURN NEW; END $$"""
     )
     op.execute(
@@ -155,7 +158,7 @@ def upgrade():
         JOIN factory_references r ON r.id=NEW.reference_id
         WHERE e.id=NEW.execution_id AND t.assignment_id=NEW.assignment_id AND t.company_id=r.company_id
         AND (r.assignment_id IS NULL OR r.assignment_id=NEW.assignment_id)
-        AND r.unit_id IN (SELECT id FROM path))
+        AND (r.unit_id IN (SELECT id FROM path) OR r.unit_id=NEW.assignment_id))
       THEN RAISE EXCEPTION 'Reference use scope mismatch' USING ERRCODE='23514'; END IF;
       RETURN NEW; END $$"""
     )

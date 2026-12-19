@@ -1116,6 +1116,150 @@ def test_cancelled_factory_generation_settles_actual_usage(monkeypatch):
     with SessionLocal() as db:
         assert db.get(Task, t).status == "Cancelled"
         assert db.query(FactoryReservation).filter_by(kind="model").one().actual == 16
+
+
+def test_assignment_private_reference_and_skill_are_usable_only_by_that_assignment(
+    monkeypatch,
+):
+    from core.models.gateway import ModelGateway, ModelResponse
+
+    root, departments = setup()
+    first, second = employee(departments[0]["id"]), employee(departments[0]["id"])
+    policy()
+    knowledge = post(
+        F + "/knowledge",
+        {
+            "unit_id": first,
+            "assignment_id": first,
+            "title": "Private assignment reference",
+            "content": "ASSIGNMENT_PRIVATE_KNOWLEDGE",
+            "source": "neutral assignment fixture",
+        },
+    )
+    skill = post(
+        F + "/skills/import",
+        {
+            "unit_id": first,
+            "name": "Private assignment skill",
+            "instructions": "ASSIGNMENT_PRIVATE_SKILL",
+            "source": "neutral assignment fixture",
+        },
+    )
+    for reference in (knowledge, skill):
+        post(
+            F + "/references/" + reference["id"] + "/review",
+            {"digest": reference["digest"], "decision": "Approved"},
+        )
+    post(F + "/skills/grants", {"reference_id": skill["id"], "assignment_id": first})
+    assert (
+        client.post(
+            F + "/skills/grants",
+            json={"reference_id": skill["id"], "assignment_id": second},
+        ).status_code
+        == 409
+    )
+    prompts = []
+
+    def generate(self, **kwargs):
+        prompts.append(kwargs["user_prompt"])
+        return ModelResponse(
+            "Neutral scoped result", kwargs["model"], "ollama", 12, 4, 1
+        )
+
+    monkeypatch.setattr(ModelGateway, "generate", generate)
+    first_task = task(first)
+    assert run_once("private-reference-first")
+    second_task = task(second)
+    assert run_once("private-reference-second")
+    assert (
+        "ASSIGNMENT_PRIVATE_KNOWLEDGE" in prompts[0]
+        and "ASSIGNMENT_PRIVATE_SKILL" in prompts[0]
+    )
+    assert (
+        "ASSIGNMENT_PRIVATE_KNOWLEDGE" not in prompts[1]
+        and "ASSIGNMENT_PRIVATE_SKILL" not in prompts[1]
+    )
+    with SessionLocal() as db:
+        assert all(
+            db.get(Task, tid).status == "Completed" for tid in (first_task, second_task)
+        )
+        assert db.query(FactorySkillUse).filter_by(assignment_id=first).count() == 2
+        assert db.query(FactorySkillUse).filter_by(assignment_id=second).count() == 0
+        # A caller writing SQL must not disguise a departmental unit ID as an
+        # assignment ID to make the own-assignment ancestry exception cross scope.
+        from infrastructure.database.models import utcnow, Department, new_id
+
+        original = db.get(CompanyAssignment, first)
+        forged = CompanyAssignment(
+            **{
+                column.name: getattr(original, column.name)
+                for column in CompanyAssignment.__table__.columns
+                if column.name not in {"id", "ended_at"}
+            },
+            id=departments[1]["id"],
+            ended_at=utcnow(),
+        )
+        db.add(forged)
+        db.flush()
+        owner_id = db.query(User).filter_by(role="owner").one().id
+        with pytest.raises(IntegrityError), db.begin_nested():
+            db.add(
+                FactoryPlacement(
+                    assignment_id=forged.id,
+                    company_id=root,
+                    unit_id=departments[0]["id"],
+                    actor_id=owner_id,
+                    reason="Rejected synthetic alias",
+                )
+            )
+            db.flush()
+        # Also reject the opposite insertion order: a non-assignment unit cannot
+        # claim the identity of an already placed assignment without metadata.
+        orphan_id = new_id()
+        orphan = CompanyAssignment(
+            **{
+                column.name: getattr(original, column.name)
+                for column in CompanyAssignment.__table__.columns
+                if column.name not in {"id", "ended_at"}
+            },
+            id=orphan_id,
+            ended_at=utcnow(),
+        )
+        db.add(orphan)
+        db.flush()
+        db.add(
+            FactoryPlacement(
+                assignment_id=orphan_id,
+                company_id=root,
+                unit_id=departments[0]["id"],
+                actor_id=owner_id,
+                reason="Synthetic incomplete SQL fixture",
+            )
+        )
+        db.flush()
+        organization_id = db.get(Department, departments[0]["id"]).organization_id
+        db.add(
+            Department(
+                id=orphan_id,
+                organization_id=organization_id,
+                name="Rejected alias department",
+            )
+        )
+        db.flush()
+        with pytest.raises(IntegrityError), db.begin_nested():
+            db.add(
+                FactoryUnit(
+                    id=orphan_id,
+                    company_id=root,
+                    parent_id=root,
+                    kind="department",
+                    code="rejected-alias",
+                    name_ar="مرفوض",
+                    name_en="Rejected alias",
+                    purpose="Synthetic constraint test",
+                )
+            )
+            db.flush()
         assert db.query(FactoryPeriod).one().reserved == 0
         assert db.query(FactoryPeriod).one().active == 0
 
