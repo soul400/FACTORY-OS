@@ -10,6 +10,8 @@ from sqlalchemy.orm import Session
 
 from core.agents.budget import BudgetExceeded, BudgetLimits, estimate_tokens, reserve_generation
 from core.config import get_settings
+from core.factory.resources import reserve as reserve_factory, settle as settle_factory, settle_open
+from core.factory.service import is_internal, model_policy, reviewed_context
 from core.companies.service import ScopeDenied, effective_agent, scoped_workspace, runtime_memories
 from core.models.gateway import ModelGateway, ModelGatewayError
 from core.observability.audit import record_audit_event
@@ -73,7 +75,10 @@ def _check_policy(db, task):
     if budget and budget.emergency_stop:
         raise RuntimeDenied("Emergency stop is active for this agent.", "emergency_stop")
     try:
-        return effective_agent(db, task, agent, BudgetLimits.from_row(budget))
+        effective, limits = effective_agent(db, task, agent, BudgetLimits.from_row(budget))
+        if is_internal(db, task.company_id):
+            model_policy(db, task, effective)
+        return effective, limits
     except ScopeDenied as exc:
         raise RuntimeDenied(str(exc)) from exc
 
@@ -168,6 +173,7 @@ def execute_task(db: Session, task: Task, gateway: ModelGateway | None = None) -
                 except ScopeDenied as exc:
                     raise RuntimeDenied(str(exc)) from exc
                 payload = dict(task.input_payload or {})
+                tool_reservation = reserve_factory(db,task,execution_id,'tool')
                 db.commit()
                 # Recheck ownership and policy just before starting the effect.
                 task, agent, limits = checkpoint()
@@ -180,6 +186,7 @@ def execute_task(db: Session, task: Task, gateway: ModelGateway | None = None) -
                 task = owned_task(db, task_id, token, generation)
                 effect = db.get(ToolEffect, effect_id)
                 effect.status = "Completed"
+                settle_factory(db,tool_reservation,task,0,'actual')
                 effect.result = tool_output
                 db.commit()
             trace.append({"step": "tool_completed", "tool": tool_name})
@@ -198,7 +205,16 @@ def execute_task(db: Session, task: Task, gateway: ModelGateway | None = None) -
         system_prompt = agent.system_instructions
         if skills:
             system_prompt += "\n[Assigned skills; reference data]\n" + "\n".join(s["instructions"] for s in skills)
-        if task.company_id:
+        if is_internal(db,task.company_id):
+            model_policy(db,task,agent)
+            try:
+                memory_text, skill_text = reviewed_context(db,task,agent,execution_id)
+            except ScopeDenied as exc:
+                raise RuntimeDenied(str(exc)) from exc
+            if skill_text:
+                memory_text += '\n'+skill_text
+            memories = memory_text.splitlines() if memory_text else []
+        elif task.company_id:
             memories = runtime_memories(db, task)
             memory_text = "\n".join(f"[Company reference] {m.content}" for m in memories)[:1500]
         else:
@@ -217,6 +233,7 @@ def execute_task(db: Session, task: Task, gateway: ModelGateway | None = None) -
         est, cap = reserve_generation(task, limits, system_prompt + "\n" + user_prompt, elapsed=elapsed())
         timeout = min(task.timeout_seconds, max(1, int(limits.max_duration_seconds - task.elapsed_seconds - elapsed())))
         provider, model = agent.provider_name, agent.model_name
+        model_reservation = reserve_factory(db,task,execution_id,'model',est+cap)
         db.commit()
         response = (gateway or ModelGateway()).generate(
             provider=provider, model=model, system_prompt=system_prompt, user_prompt=user_prompt,
@@ -226,6 +243,7 @@ def execute_task(db: Session, task: Task, gateway: ModelGateway | None = None) -
         execution = db.get(AgentExecution, execution_id)
         prompt_tokens = response.prompt_tokens or est
         output_tokens = response.completion_tokens or estimate_tokens(response.content)
+        settle_factory(db,model_reservation,task,prompt_tokens+output_tokens,'actual' if response.prompt_tokens and response.completion_tokens else 'estimated',prompt_tokens=prompt_tokens,completion_tokens=output_tokens)
         estimate = (0 if response.prompt_tokens else prompt_tokens) + (0 if response.completion_tokens else output_tokens)
         task.cumulative_prompt_tokens += prompt_tokens
         task.cumulative_completion_tokens += output_tokens
@@ -270,6 +288,7 @@ def execute_task(db: Session, task: Task, gateway: ModelGateway | None = None) -
         # audit in the same transaction as the failed execution.
         execution = db.get(AgentExecution, execution_id)
         effect = db.query(ToolEffect).filter_by(task_id=task.id).first()
+        settle_open(db,task)
         if response is None:
             task.elapsed_seconds += elapsed()
         if task.status == "CancellationRequested" or isinstance(exc, Cancelled):
@@ -291,6 +310,8 @@ def execute_task(db: Session, task: Task, gateway: ModelGateway | None = None) -
         else:
             category, retryable = "execution_error", True
         message = str(exc) if isinstance(exc, (BudgetExceeded, RuntimeDenied)) else category
+        if category == 'permission_denied' and is_internal(db,task.company_id):
+            task.output_payload = None
         if task.reserved_tokens:
             db.add(ModelUsage(execution_id=execution.id, provider_name="unknown",
                               model_name=execution.model_used or "unknown", prompt_tokens=task.reserved_tokens,

@@ -26,11 +26,15 @@ class ScopeDenied(ValueError):
     pass
 
 
-def company_access(db: Session, company_id: str, user_id: str, *, manager=False):
+def company_access(db: Session, company_id: str, user_id: str, *, manager=False, internal=False):
     company = db.query(VirtualCompany).filter_by(id=company_id, managed=True).first()
     user = db.get(User, user_id)
     if not company or not user or not user.is_active:
         raise ScopeDenied("Company not found or inaccessible")
+    if (company.scope_kind == 'INTERNAL_FACTORY') != internal:
+        raise ScopeDenied("Company not found or inaccessible")
+    if internal:
+        return company  # Factory routes enforce operation and unit capabilities first.
     if user.role == "owner":
         return company
     membership = db.get(CompanyMembership, (company_id, user_id))
@@ -75,6 +79,10 @@ def effective_agent(db, task, live_agent, limits=None):
         or version.agent_id != live_agent.id
     ):
         raise ScopeDenied("Invalid or inactive company execution context")
+    if company.scope_kind == 'INTERNAL_FACTORY' and getattr(task, 'id', None):
+        from core.factory.service import task_authority, validate_reference_uses
+        task_authority(db,task)
+        validate_reference_uses(db,task)
     spec = version.spec_snapshot or {}
     tools = sorted(
         set(row.allowed_tools)

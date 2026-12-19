@@ -2,6 +2,8 @@
 
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlsplit
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -16,7 +18,9 @@ class Settings(BaseSettings):
     app_name: str = "FACTORY OS"
     log_level: str = "INFO"
 
-    database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/factory_os"
+    database_url: str = (
+        "postgresql+psycopg://postgres:postgres@localhost:5432/factory_os"
+    )
 
     ollama_base_url: str = "http://localhost:11434"
     openai_compat_enabled: bool = False
@@ -32,6 +36,27 @@ class Settings(BaseSettings):
 
     api_host: str = "127.0.0.1"
     api_port: int = 8010
+    trusted_web_origins: list[str] = ["http://127.0.0.1:3000", "http://localhost:3000"]
+
+    @field_validator("trusted_web_origins")
+    @classmethod
+    def local_web_origins(cls, values):
+        if not values:
+            raise ValueError("An explicit local web origin is required")
+        for value in values:
+            parsed = urlsplit(value)
+            if (
+                parsed.scheme not in {"http", "https"}
+                or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}
+                or parsed.username
+                or parsed.password
+                or parsed.path
+                or parsed.query
+                or parsed.fragment
+            ):
+                raise ValueError("Only explicit loopback web origins are supported")
+            _ = parsed.port  # Reject malformed ports at configuration time.
+        return values
 
 
 @lru_cache(maxsize=1)
