@@ -62,7 +62,7 @@ def test_0009_upgrade_preserves_managed_assignment_task_and_memory():
             return {
                 table: db.execute(
                     text(
-                        f"SELECT to_jsonb(t) - 'scope_kind' FROM {table} t ORDER BY id"
+                        f"SELECT to_jsonb(t) - 'scope_kind' - 'manufactured' - 'foundry_revision_id' - 'technical_validation' FROM {table} t ORDER BY id"
                     )
                 )
                 .scalars()
@@ -136,7 +136,7 @@ def test_0008_upgrade_preserves_legacy_rows_and_refuses_destructive_downgrade():
             return {
                 table: c.execute(
                     text(
-                        f"SELECT to_jsonb(t) - 'company_id' - 'assignment_id' - 'managed' - 'scope_kind' FROM {table} t ORDER BY id"
+                        f"SELECT to_jsonb(t) - 'company_id' - 'assignment_id' - 'managed' - 'scope_kind' - 'manufactured' - 'foundry_revision_id' - 'technical_validation' FROM {table} t ORDER BY id"
                     )
                 )
                 .scalars()
@@ -174,5 +174,5 @@ def test_0008_upgrade_preserves_legacy_rows_and_refuses_destructive_downgrade():
     with engine.connect() as c:
         assert (
             c.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            == "0010_factory_operations"
+            == "0011_workforce_foundry"
         )

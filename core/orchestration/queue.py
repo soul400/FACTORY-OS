@@ -23,10 +23,16 @@ def enqueue_task(
     workspace_id: str | None = None,
     company_id: str | None = None,
     assignment_id: str | None = None,
+    foundry_revision_id: str | None = None,
     commit: bool = True,
 ) -> Task:
     agent = db.get(Agent, agent_id)
-    if not agent or agent.lifecycle_status != "Active":
+    if agent and agent.manufactured:
+        from core.workforce.models import EmployeeRevision
+        revision = db.get(EmployeeRevision, foundry_revision_id) if foundry_revision_id else None
+        if not revision or revision.agent_id != agent_id or revision.company_id != company_id or revision.state != 'PendingTechnicalReview' or requested_tool is not None or requested_permission is not None:
+            raise ValueError("Manufactured employees require an enrolled model-only validation")
+    elif not agent or agent.lifecycle_status != "Active" or foundry_revision_id is not None:
         raise ValueError("Agent must be Active to receive tasks")
     if company_id is not None or assignment_id is not None:
         from core.companies.service import assignment_in_company, effective_agent
@@ -36,6 +42,7 @@ def enqueue_task(
         from types import SimpleNamespace
         effective_agent(db, SimpleNamespace(company_id=company_id, assignment_id=assignment_id), agent)
     task = Task(
+        foundry_revision_id=foundry_revision_id,
         company_id=company_id, assignment_id=assignment_id,
         title=title,
         objective=objective,

@@ -45,10 +45,11 @@ CAPABILITIES = frozenset(
         "resources.read",
         "resources.write",
         "audit.read",
+        "foundry.read", "foundry.design", "foundry.review", "foundry.validate",
     }
 )
 ROLES = {
-    "factory_admin": sorted(CAPABILITIES - {"resources.write", "references.review"}),
+    "factory_admin": sorted(CAPABILITIES - {"resources.write", "references.review", "foundry.review"}),
     "hr_manager": ["organization.read", "workforce.read", "workforce.write"],
     "department_manager": [
         "organization.read",
@@ -73,6 +74,11 @@ ROLES = {
     "operator": ["tasks.read", "tasks.execute", "knowledge.read"],
     "auditor": ["organization.read", "audit.read"],
 }
+ROLES['hr_manager'] += ['foundry.read', 'foundry.design']
+ROLES['reviewer'] += ['foundry.read', 'foundry.review']
+ROLES['auditor'] += ['foundry.read']
+ROLES['workforce_designer'] = ['foundry.read','foundry.design','knowledge.read','skills.read']
+ROLES['technical_reviewer'] = ['foundry.read','foundry.review','foundry.validate','knowledge.read','skills.read']
 DEPARTMENTS = [
     ("leadership", "الإدارة العليا والتخطيط", "Leadership and planning"),
     (
@@ -280,7 +286,7 @@ def task_authority(db, task):
     actor = db.get(FactoryTaskAuthority, task.id)
     if not actor:
         raise ScopeDenied("Task has no factory authority")
-    authorize(db, actor.user_id, "tasks.execute", p.unit_id)
+    authorize(db, actor.user_id, "foundry.validate" if task.foundry_revision_id else "tasks.execute", p.unit_id)
     return p
 
 
@@ -309,6 +315,8 @@ def reviewed_context(db, task, agent, execution_id=None):
     ids.append(task.assignment_id)
     memories = []
     skills = []
+    from core.workforce.service import pinned_reference_ids
+    pinned = pinned_reference_ids(db, task)
     for r in (
         db.query(FactoryReference)
         .filter(
@@ -319,6 +327,8 @@ def reviewed_context(db, task, agent, execution_id=None):
         .order_by(FactoryReference.created_at.desc())
         .all()
     ):
+        if pinned is not None and r.id not in pinned:
+            continue
         if r.assignment_id and r.assignment_id != task.assignment_id:
             continue
         if digest_reference(db, r) != r.digest:

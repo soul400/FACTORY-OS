@@ -69,6 +69,12 @@ def _check_policy(db, task):
     if task.status == "CancellationRequested":
         raise Cancelled()
     agent = db.query(Agent).filter_by(id=task.agent_id).populate_existing().first()
+    if agent and agent.manufactured:
+        from core.workforce.service import validation_agent
+        try:
+            agent = validation_agent(db, task, agent)
+        except ScopeDenied as exc:
+            raise RuntimeDenied(str(exc)) from exc
     if not agent or agent.lifecycle_status != "Active":
         raise RuntimeDenied("Agent is not active", "agent_inactive")
     budget = db.query(ResourceBudget).filter_by(agent_id=agent.id).populate_existing().first()
@@ -76,6 +82,8 @@ def _check_policy(db, task):
         raise RuntimeDenied("Emergency stop is active for this agent.", "emergency_stop")
     try:
         effective, limits = effective_agent(db, task, agent, BudgetLimits.from_row(budget))
+        from core.workforce.service import validation_limits
+        limits = validation_limits(db, task, limits)
         if is_internal(db, task.company_id):
             model_policy(db, task, effective)
         return effective, limits
@@ -98,6 +106,8 @@ def _finish(db, task, execution, status, trace, *, error=None):
     clear_lease(task)
     audit(db, task, f"task.{status.lower()}", {"execution_id": execution.id})
     parent_id = task.parent_task_id
+    from core.workforce.service import finalize_validation
+    finalize_validation(db, task)
     db.commit()
     try:
         reconcile_parent(db, parent_id)
