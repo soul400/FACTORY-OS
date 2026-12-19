@@ -51,6 +51,8 @@ from apps.api.routers.factory_v2 import router as factory_router
 from core.companies.service import ScopeDenied
 from sqlalchemy.exc import IntegrityError
 app.include_router(factory_router)
+from apps.api.routers.workforce_v3 import router as workforce_router
+app.include_router(workforce_router)
 
 @app.exception_handler(ScopeDenied)
 async def factory_scope_denied(request: Request, exc: ScopeDenied):

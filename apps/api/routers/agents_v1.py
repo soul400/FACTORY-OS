@@ -161,6 +161,8 @@ def test_agent_v1(agent_id: str, payload: AgentTestRequest, db: Session = Depend
         raise HTTPException(status_code=404, detail="Agent not found.")
     try:
         return test_agent_safe(db, agent=agent, test_prompt=payload.prompt)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ModelGatewayError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 

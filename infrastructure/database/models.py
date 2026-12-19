@@ -86,8 +86,10 @@ class FactoryVersion(Base):
 
 class Agent(Base):
     __tablename__ = "agents"
+    __table_args__ = (CheckConstraint("NOT manufactured OR (lifecycle_status = 'Draft' AND status = 'Draft')", name="ck_manufactured_inactive"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    manufactured: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
     name: Mapped[str] = mapped_column(String(150), unique=True, nullable=False)
     role: Mapped[str] = mapped_column(String(150), nullable=False)
     mission: Mapped[str] = mapped_column(Text, nullable=False, default="")
@@ -121,11 +123,13 @@ class AgentVersion(Base):
 class Task(Base):
     __tablename__ = "tasks"
     __table_args__ = (
+        ForeignKeyConstraint(["foundry_revision_id", "agent_id", "company_id"], ["employee_revisions.id", "employee_revisions.agent_id", "employee_revisions.company_id"], name="fk_task_foundry_revision"),
         CheckConstraint("(company_id IS NULL AND assignment_id IS NULL) OR (company_id IS NOT NULL AND assignment_id IS NOT NULL AND workspace_id IS NULL)", name="ck_task_company_context"),
         ForeignKeyConstraint(["assignment_id", "company_id", "agent_id"], ["company_assignments.id", "company_assignments.company_id", "company_assignments.agent_id"], name="fk_task_company_assignment"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    foundry_revision_id: Mapped[str | None] = mapped_column(String(36))
     title: Mapped[str] = mapped_column(String(250), nullable=False)
     objective: Mapped[str] = mapped_column(Text, nullable=False)
     agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
@@ -641,6 +645,7 @@ class CompanyMembership(Base):
 
 class CompanyAssignment(Base):
     __tablename__ = 'company_assignments'
+    technical_validation: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
     __table_args__ = (
         UniqueConstraint('id','company_id',name='uq_company_assignment_scope'),
         UniqueConstraint('id','company_id','agent_id',name='uq_company_assignment_identity'),
@@ -680,3 +685,4 @@ class CompanyMemory(Base):
 
 # Register additive factory metadata after all reused models have been declared.
 from core.factory import models as factory_models  # noqa: E402,F401
+from core.workforce import models as workforce_models  # noqa: E402,F401

@@ -393,7 +393,7 @@ def assignments(request: Request, db=Depends(get_db)):
             placement=data(x),
         )
         for x in db.query(FactoryPlacement).filter_by(company_id=scope.id).all()
-        if visible(db, request, "workforce.read", x.unit_id)
+        if visible(db, request, "workforce.read", x.unit_id) and not db.get(CompanyAssignment, x.assignment_id).technical_validation
     ]
 
 
@@ -1241,6 +1241,7 @@ def tasks(request: Request, db=Depends(get_db)):
     rows = (
         db.query(Task)
         .filter_by(company_id=s.factory(db).id)
+        .filter(Task.foundry_revision_id.is_(None))
         .order_by(Task.created_at.desc())
         .limit(100)
         .all()

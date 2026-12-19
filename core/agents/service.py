@@ -63,6 +63,8 @@ def create_agent_with_version(
     permission_classes: list[str] | None = None,
     lifecycle_status: str = "Draft",
     actor_id: str = "operator",
+    manufactured: bool = False,
+    commit: bool = True,
 ) -> Agent:
     if lifecycle_status not in VALID_LIFECYCLE_STATUSES:
         raise ValueError(f"Invalid lifecycle_status '{lifecycle_status}'.")
@@ -70,6 +72,7 @@ def create_agent_with_version(
         raise ValueError(f"Agent '{name}' already exists.")
 
     agent = Agent(
+        manufactured=manufactured,
         name=name,
         role=role,
         mission=mission,
@@ -93,9 +96,6 @@ def create_agent_with_version(
         spec_snapshot=snapshot_agent(agent),
     )
     db.add(v1)
-    db.commit()
-    db.refresh(agent)
-
     record_audit_event(
         db,
         event_type="agent.created",
@@ -105,7 +105,12 @@ def create_agent_with_version(
         resource_id=agent.id,
         outcome="success",
         details={"name": agent.name, "version": 1, "lifecycle_status": agent.lifecycle_status},
+        commit=False,
     )
+    db.flush()
+    if commit:
+        db.commit()
+        db.refresh(agent)
     return agent
 
 
@@ -117,6 +122,8 @@ def update_agent_with_version(
     actor_id: str = "operator",
 ) -> tuple[Agent, AgentVersion]:
     """Update agent fields and append an immutable AgentVersion snapshot."""
+    if agent.manufactured:
+        raise ValueError("Manufactured employees require the workforce foundry")
     for field, value in updates.items():
         if value is not None and field in TRACKED_SPEC_FIELDS:
             if field == "name" and value != agent.name:
@@ -174,6 +181,8 @@ def rollback_agent_version(
     target_version: int,
     actor_id: str = "operator",
 ) -> tuple[Agent, AgentVersion]:
+    if agent.manufactured:
+        raise ValueError("Manufactured employees require a new foundry revision")
     target = (
         db.query(AgentVersion)
         .filter(AgentVersion.agent_id == agent.id, AgentVersion.version == target_version)
@@ -219,6 +228,8 @@ def test_agent_safe(
     gateway: ModelGateway | None = None,
 ) -> dict[str, Any]:
     """Run a read-only test prompt without executing tools or activating the agent."""
+    if agent.manufactured:
+        raise ValueError("Manufactured employees require budgeted technical validation")
     gw = gateway or ModelGateway()
     sys_prompt = (
         f"Role: {agent.role}\n"
@@ -259,6 +270,8 @@ def test_agent_safe(
 
 def activate_agent(db: Session, *, agent: Agent, actor_id: str = "operator") -> Agent:
     """Validate required fields and permissions before activating an agent."""
+    if agent.manufactured:
+        raise ValueError("B3 does not authorize operational activation or qualification")
     errors: list[str] = []
     if not agent.name or len(agent.name.strip()) < 2:
         errors.append("Agent name is required.")
