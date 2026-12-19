@@ -14,6 +14,7 @@ from infrastructure.database.models import (
     Task,
     TaskDependency,
     TaskHandoff,
+    VirtualCompany,
 )
 
 MAX_DELEGATION_DEPTH = 4
@@ -61,6 +62,8 @@ def delegate_task(
     commit: bool = True,
 ) -> tuple[Task, TaskHandoff]:
     """Delegate a task from a manager/leader agent to a subordinate agent with strict guardrails."""
+    if organization_id and db.query(VirtualCompany).filter_by(organization_id=organization_id, managed=True).first():
+        raise PermissionError("Managed organizations require scoped delegation")
     if from_agent_id == to_agent_id:
         raise ValueError("Self-delegation is not permitted.")
 
@@ -101,6 +104,8 @@ def delegate_task(
         parent = lock_task(db, parent_task_id)
         if not parent:
             raise ValueError("Parent task not found.")
+        if parent.company_id is not None:
+            raise PermissionError("Managed-company delegation requires the scoped plan endpoint")
         if parent.status != "WaitingChildren":
             raise ValueError("Parent cannot accept delegation")
         if parent.agent_id != from_agent_id:
@@ -167,8 +172,11 @@ def add_task_dependency(db: Session, *, task_id: str, depends_on_task_id: str, c
     # Serialize dependency graph edits and lock the dependent before a worker claims it.
     db.execute(text("SELECT pg_advisory_xact_lock(672563019)"))
     dependent = lock_task(db, task_id)
-    if not dependent or not db.get(Task, depends_on_task_id):
+    prerequisite = db.get(Task, depends_on_task_id)
+    if not dependent or not prerequisite:
         raise ValueError("Task or dependency task not found.")
+    if dependent.company_id != prerequisite.company_id:
+        raise ValueError("Cross-company dependency denied")
     if dependent.status != "Queued":
         raise ValueError("Dependencies can only be added to queued tasks")
 
@@ -336,6 +344,8 @@ def create_executive_plan(
     strategic_goal: str,
 ) -> dict[str, Any]:
     """Hybrid Executive Management: create an operational parent task and delegate to direct subordinates."""
+    if db.query(VirtualCompany).filter_by(organization_id=organization_id, managed=True).first():
+        raise ValueError("Managed organizations require a scoped plan")
     exec_agent = db.query(Agent).filter(Agent.id == executive_agent_id).first()
     if not exec_agent or exec_agent.lifecycle_status != "Active":
         raise ValueError("Executive agent not found.")

@@ -73,6 +73,8 @@ def action_digest(task: Task, agent: Agent, tool_name: str, permission_class: st
     payload = {"task": task.id, "agent": agent.id, "tool": tool_name,
                "permission": permission_class, "input": task.input_payload,
                "objective": task.objective}
+    if task.company_id is not None:
+        payload.update(company_id=task.company_id, assignment_id=task.assignment_id)
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False,
                                       separators=(",", ":")).encode()).hexdigest()
 

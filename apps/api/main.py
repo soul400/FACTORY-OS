@@ -4,9 +4,11 @@ from datetime import datetime, timezone, timedelta
 from typing import Any
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
+from fastapi.exceptions import RequestValidationError
 from core.auth.service import OPERATOR_ROLES, authenticate
 from core.observability.audit import operator_identity
 from apps.api.routers.auth_v1 import router as auth_router, get_request_token
+from apps.api.routers.managed_companies_v2 import router as managed_companies_router
 from infrastructure.database.session import SessionLocal
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -46,7 +48,16 @@ from apps.api.routers.skills_v1 import router as skills_v1_router
 settings = get_settings()
 app = FastAPI(title="FACTORY OS API", version="0.8.0")
 
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    # Do not echo potentially sensitive input/passwords in validation errors.
+    return JSONResponse(status_code=422, content={"detail": [
+        {"loc": list(e.get("loc", ())), "type": e.get("type", "validation_error")}
+        for e in exc.errors()
+    ]})
+
 app.include_router(auth_router)
+app.include_router(managed_companies_router)
 app.include_router(agents_v1_router)
 app.include_router(organizations_v1_router)
 app.include_router(skills_v1_router)
@@ -74,6 +85,12 @@ async def require_operator(request: Request, call_next):
         if not user or user.role not in OPERATOR_ROLES:
             return JSONResponse({"detail": "Authentication required"}, status_code=401)
         request.state.operator_id = user.id
+        request.state.operator_role = user.role
+        # Existing endpoints have group-wide visibility; only the group owner may use them.
+        path = request.url.path
+        scoped = path == "/api/v2/companies" or path.startswith("/api/v2/companies/")
+        if user.role != "owner" and not scoped and path not in {"/api/v1/auth/me", "/api/v1/auth/logout"}:
+            return JSONResponse({"detail": "Explicit company context required"}, status_code=403)
     identity = operator_identity.set(request.state.operator_id)
     try:
         return await call_next(request)
@@ -249,7 +266,7 @@ def create_agent(payload: AgentCreate, db: Session = Depends(get_db)) -> dict[st
 
 @app.get("/tasks")
 def list_tasks(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
-    tasks = db.query(Task).order_by(Task.created_at.desc()).limit(50).all()
+    tasks = db.query(Task).filter(Task.company_id.is_(None)).order_by(Task.created_at.desc()).limit(50).all()
     return [
         {
             "id": t.id,
@@ -299,7 +316,7 @@ def create_task(payload: TaskCreate, db: Session = Depends(get_db)) -> dict[str,
 
 @app.get("/tasks/{task_id}")
 def get_task(task_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
-    task = db.query(Task).filter(Task.id == task_id).first()
+    task = db.query(Task).filter(Task.id == task_id, Task.company_id.is_(None)).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found.")
     executions = (
@@ -344,7 +361,7 @@ def get_task(task_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
 
 @app.get("/approvals")
 def list_approvals(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
-    items = db.query(ApprovalRequest).order_by(ApprovalRequest.created_at.desc()).limit(50).all()
+    items = db.query(ApprovalRequest).join(Task, Task.id==ApprovalRequest.task_id).filter(Task.company_id.is_(None)).order_by(ApprovalRequest.created_at.desc()).limit(50).all()
     return [
         {
             "id": a.id,
@@ -371,6 +388,8 @@ def decide_approval(approval_id: str, payload: ApprovalDecision, request: Reques
         raise HTTPException(status_code=404, detail="Approval request not found.")
     task = lock_task(db, req.task_id)
     db.refresh(req, with_for_update=True)
+    if task and task.company_id is not None:
+        raise HTTPException(status_code=404, detail="Approval request not found.")
     if not task or task.status != "WaitingApproval" or req.status != "Pending":
         raise HTTPException(status_code=409, detail="Approval is no longer pending")
     agent = db.get(Agent, task.agent_id)
@@ -402,7 +421,7 @@ def decide_approval(approval_id: str, payload: ApprovalDecision, request: Reques
 
 @app.get("/audit-events")
 def list_audit_events(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
-    events = db.query(AuditEvent).order_by(AuditEvent.created_at.desc()).limit(50).all()
+    events = db.query(AuditEvent).filter(AuditEvent.company_id.is_(None)).order_by(AuditEvent.created_at.desc()).limit(50).all()
     return [
         {
             "id": ev.id,

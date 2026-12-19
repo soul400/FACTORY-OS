@@ -6,7 +6,7 @@ import re
 from typing import Any
 from sqlalchemy.orm import Session
 
-from infrastructure.database.models import AuditEvent
+from infrastructure.database.models import AuditEvent, Task, ApprovalRequest
 
 logger = logging.getLogger("factory_os.audit")
 operator_identity: ContextVar[str | None] = ContextVar("operator_identity", default=None)
@@ -37,8 +37,17 @@ def record_audit_event(
     outcome: str = "success",
     details: dict[str, Any] | None = None,
     commit: bool = True,
+    company_id: str | None = None,
 ) -> AuditEvent:
     """Persist an audit event with secret redaction."""
+    if company_id is None:
+        if resource_type == "task":
+            task = db.get(Task, resource_id)
+            company_id = task.company_id if task else None
+        elif resource_type == "approval_request":
+            approval = db.get(ApprovalRequest, resource_id)
+            task = db.get(Task, approval.task_id) if approval else None
+            company_id = task.company_id if task else None
     safe_details = redact_secrets(details or {})
     if operator_identity.get():
         if actor_type == "user":
@@ -46,6 +55,7 @@ def record_audit_event(
         else:
             safe_details["operator_id"] = operator_identity.get()
     event = AuditEvent(
+        company_id=company_id,
         event_type=event_type,
         actor_type=actor_type,
         actor_id=actor_id,

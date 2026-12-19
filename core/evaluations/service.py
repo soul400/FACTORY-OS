@@ -54,9 +54,9 @@ def _resolve_target_agent_ids(db: Session, target_type: str, target_id: str) -> 
 def run_automated_evaluation(db: Session, *, evaluation: Evaluation) -> tuple[EvaluationRun, list[EvaluationResult]]:
     """Compute real deterministic metrics from PostgreSQL tasks and executions (never fabricated)."""
     agent_ids = _resolve_target_agent_ids(db, evaluation.target_type, evaluation.target_id)
-    tasks = db.query(Task).filter(Task.agent_id.in_(agent_ids)).all() if agent_ids else []
-    execs = db.query(AgentExecution).filter(AgentExecution.agent_id.in_(agent_ids)).all() if agent_ids else []
-    approvals = db.query(ApprovalRequest).filter(ApprovalRequest.agent_id.in_(agent_ids)).all() if agent_ids else []
+    tasks = db.query(Task).filter(Task.agent_id.in_(agent_ids),Task.company_id.is_(None)).all() if agent_ids else []
+    execs = db.query(AgentExecution).join(Task,Task.id==AgentExecution.task_id).filter(AgentExecution.agent_id.in_(agent_ids),Task.company_id.is_(None)).all() if agent_ids else []
+    approvals = db.query(ApprovalRequest).join(Task,Task.id==ApprovalRequest.task_id).filter(ApprovalRequest.agent_id.in_(agent_ids),Task.company_id.is_(None)).all() if agent_ids else []
 
     total_tasks = len(tasks)
     completed_tasks = sum(1 for t in tasks if t.status == "Completed")

@@ -57,3 +57,17 @@ non-admin role named `factory_os_tester`. Never grant that role access to
 remain disconnected. By default integration tests substitute only the
 Ollama model adapter; set `FACTORY_TEST_REAL_OLLAMA=1` to use an installed
 local Ollama model. The API and worker always execute against the test DB.
+
+## Package B1 — managed companies (isolated development only)
+
+The additive company-scoping revision is `0009_company_scope`, on the Package B
+development branch. See [B1 implementation and verification](docs/PACKAGE_B_IMPLEMENTATION.md).
+New scoped companies and reusable employee assignments are operated through
+`/company-workspace` and `/api/v2/companies`. Existing records are **not**
+automatically assigned to a company. The group owner retains legacy access;
+ordinary operators require explicit managed-company membership.
+
+**Do not run the migration on the existing operating database.** The Package A
+operational upgrade is deferred and its independent recovery condition remains
+open. B1 is engineering-tested on isolated PostgreSQL, not operationally
+accepted on Windows.

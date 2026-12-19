@@ -21,12 +21,22 @@ def enqueue_task(
     requested_permission: str | None = None,
     input_payload: dict | None = None,
     workspace_id: str | None = None,
+    company_id: str | None = None,
+    assignment_id: str | None = None,
     commit: bool = True,
 ) -> Task:
     agent = db.get(Agent, agent_id)
     if not agent or agent.lifecycle_status != "Active":
         raise ValueError("Agent must be Active to receive tasks")
+    if company_id is not None or assignment_id is not None:
+        from core.companies.service import assignment_in_company, effective_agent
+        a = assignment_in_company(db, company_id, assignment_id, active=True, lock=True)
+        if a.agent_id != agent_id or workspace_id is not None:
+            raise ValueError("Invalid company assignment context")
+        from types import SimpleNamespace
+        effective_agent(db, SimpleNamespace(company_id=company_id, assignment_id=assignment_id), agent)
     task = Task(
+        company_id=company_id, assignment_id=assignment_id,
         title=title,
         objective=objective,
         agent_id=agent_id,
