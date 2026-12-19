@@ -538,6 +538,7 @@ class EvaluationResult(Base):
 
 class VirtualCompany(Base):
     __tablename__ = "virtual_companies"
+    scope_kind: Mapped[str] = mapped_column(String(30), nullable=False, default="CLIENT_COMPANY", server_default="CLIENT_COMPANY")
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     managed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
@@ -676,3 +677,6 @@ class CompanyMemory(Base):
     content: Mapped[str] = mapped_column(Text,nullable=False)
     created_by_user_id: Mapped[str] = mapped_column(ForeignKey('users.id'),nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),nullable=False,default=utcnow)
+
+# Register additive factory metadata after all reused models have been declared.
+from core.factory import models as factory_models  # noqa: E402,F401

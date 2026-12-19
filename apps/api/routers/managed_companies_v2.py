@@ -200,7 +200,7 @@ def serialize_task(t):
 
 @router.get("")
 def companies(request: Request, db: Session = Depends(get_db)):
-    q = db.query(VirtualCompany).filter_by(managed=True)
+    q = db.query(VirtualCompany).filter_by(managed=True, scope_kind='CLIENT_COMPANY')
     if request.state.operator_role != "owner":
         q = q.join(
             CompanyMembership, CompanyMembership.company_id == VirtualCompany.id

@@ -159,6 +159,8 @@ def recover_expired_leases(db):
         ):
             continue
         effect = db.query(ToolEffect).filter_by(task_id=task.id).first()
+        from core.factory.resources import settle_open
+        settle_open(db,task,recovery=True)
         if task.locked_at:
             # The lease is a fencing deadline, not evidence of execution.
             # Charge confirmed runtime plus one uncertain heartbeat interval.

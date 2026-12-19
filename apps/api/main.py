@@ -47,6 +47,18 @@ from apps.api.routers.skills_v1 import router as skills_v1_router
 
 settings = get_settings()
 app = FastAPI(title="FACTORY OS API", version="0.8.0")
+from apps.api.routers.factory_v2 import router as factory_router
+from core.companies.service import ScopeDenied
+from sqlalchemy.exc import IntegrityError
+app.include_router(factory_router)
+
+@app.exception_handler(ScopeDenied)
+async def factory_scope_denied(request: Request, exc: ScopeDenied):
+    return JSONResponse(status_code=403, content={'detail':'Factory operation not permitted'})
+
+@app.exception_handler(IntegrityError)
+async def relational_conflict(request: Request, exc: IntegrityError):
+    return JSONResponse(status_code=409, content={'detail':'Relational state conflict'})
 
 @app.exception_handler(RequestValidationError)
 async def validation_error(request: Request, exc: RequestValidationError):
@@ -73,9 +85,7 @@ app.include_router(factories_v1_router)
 async def require_operator(request: Request, call_next):
     # Same-origin/explicit trusted local web origin for cookie-authenticated writes.
     origin = request.headers.get("origin")
-    if request.method not in {"GET", "HEAD", "OPTIONS"} and origin and origin not in {
-        "http://127.0.0.1:3000", "http://localhost:3000"
-    }:
+    if request.method not in {"GET", "HEAD", "OPTIONS"} and origin and origin not in settings.trusted_web_origins:
         return JSONResponse({"detail": "Origin denied"}, status_code=403)
     public = {"/health", "/live", "/api/v1/auth/status", "/api/v1/auth/bootstrap", "/api/v1/auth/login"}
     if request.method == "OPTIONS" or request.url.path in public:
@@ -88,19 +98,21 @@ async def require_operator(request: Request, call_next):
         request.state.operator_role = user.role
         # Existing endpoints have group-wide visibility; only the group owner may use them.
         path = request.url.path
-        scoped = path == "/api/v2/companies" or path.startswith("/api/v2/companies/")
+        scoped = path == "/api/v2/companies" or path.startswith("/api/v2/companies/") or path.startswith('/api/v2/factory/')
         if user.role != "owner" and not scoped and path not in {"/api/v1/auth/me", "/api/v1/auth/logout"}:
             return JSONResponse({"detail": "Explicit company context required"}, status_code=403)
     identity = operator_identity.set(request.state.operator_id)
     try:
-        return await call_next(request)
+        response = await call_next(request)
+        response.headers['Cache-Control'] = 'no-store'
+        return response
     finally:
         operator_identity.reset(identity)
 
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://127.0.0.1:3000", "http://localhost:3000"],
+    allow_origins=settings.trusted_web_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

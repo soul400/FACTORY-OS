@@ -11,8 +11,90 @@ from infrastructure.database.models import (
     Organization,
     VirtualCompany,
     Memory,
+    CompanyMemory,
+    User,
 )
 from infrastructure.database.session import SessionLocal, engine
+from fastapi.testclient import TestClient
+from apps.api.main import app
+
+client = TestClient(app)
+
+
+def test_0009_upgrade_preserves_managed_assignment_task_and_memory():
+    def post(path, body):
+        response = client.post(path, json=body)
+        assert response.status_code in (200, 201), response.text
+        return response.json()
+
+    company = post("/api/v2/companies", {"name": "Neutral migration fixture"})["id"]
+    agent = post("/agents", {"name": "Neutral migration analyst", "role": "Analyst"})[
+        "id"
+    ]
+    assignment = post(
+        f"/api/v2/companies/{company}/assignments",
+        {"agent_id": agent, "role": "Analyst"},
+    )["id"]
+    post(
+        f"/api/v2/companies/{company}/tasks",
+        {
+            "assignment_id": assignment,
+            "title": "Preserved B1 task",
+            "objective": "Neutral fixture",
+        },
+    )
+    with SessionLocal() as db:
+        db.add(
+            CompanyMemory(
+                company_id=company,
+                assignment_id=assignment,
+                title="Preserved B1 memory",
+                content="NEUTRAL_B1_FIXTURE",
+                created_by_user_id=db.query(User).filter_by(role="owner").one().id,
+            )
+        )
+        db.commit()
+    cfg = Config("alembic.ini")
+    command.downgrade(cfg, "0009_company_scope")
+
+    def snapshot():
+        with engine.connect() as db:
+            return {
+                table: db.execute(
+                    text(
+                        f"SELECT to_jsonb(t) - 'scope_kind' FROM {table} t ORDER BY id"
+                    )
+                )
+                .scalars()
+                .all()
+                for table in (
+                    "virtual_companies",
+                    "organizations",
+                    "agents",
+                    "agent_versions",
+                    "company_assignments",
+                    "tasks",
+                    "company_memories",
+                )
+            }
+
+    previous = snapshot()
+    assert (
+        previous["company_assignments"]
+        and previous["tasks"]
+        and previous["company_memories"]
+    )
+    command.upgrade(cfg, "head")
+    assert snapshot() == previous
+    with engine.connect() as db:
+        assert (
+            db.execute(
+                text("SELECT scope_kind FROM virtual_companies WHERE id=:id"),
+                {"id": company},
+            ).scalar_one()
+            == "CLIENT_COMPANY"
+        )
+        assert db.execute(text("SELECT count(*) FROM factory_units")).scalar_one() == 0
 
 
 def test_0008_upgrade_preserves_legacy_rows_and_refuses_destructive_downgrade():
@@ -54,7 +136,7 @@ def test_0008_upgrade_preserves_legacy_rows_and_refuses_destructive_downgrade():
             return {
                 table: c.execute(
                     text(
-                        f"SELECT to_jsonb(t) - 'company_id' - 'assignment_id' - 'managed' FROM {table} t ORDER BY id"
+                        f"SELECT to_jsonb(t) - 'company_id' - 'assignment_id' - 'managed' - 'scope_kind' FROM {table} t ORDER BY id"
                     )
                 )
                 .scalars()
@@ -63,7 +145,7 @@ def test_0008_upgrade_preserves_legacy_rows_and_refuses_destructive_downgrade():
             }
 
     old = snapshot()
-    command.upgrade(cfg, "0009_company_scope")
+    command.upgrade(cfg, "head")
     assert snapshot() == old
     with engine.connect() as c:
         assert (
@@ -92,5 +174,5 @@ def test_0008_upgrade_preserves_legacy_rows_and_refuses_destructive_downgrade():
     with engine.connect() as c:
         assert (
             c.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            == "0009_company_scope"
+            == "0010_factory_operations"
         )
