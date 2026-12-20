@@ -85,6 +85,17 @@ ROLES['academy_reviewer'] = ['academy.read','academy.review','foundry.read','kno
 ROLES['academy_trainer'] = ['academy.read','academy.train','foundry.read','knowledge.read','skills.read']
 ROLES['academy_examiner'] = ['academy.read','academy.assess','foundry.read','knowledge.read','skills.read']
 ROLES['academy_certifier'] = ['academy.read','academy.evaluate','academy.certify','foundry.read','knowledge.read','skills.read']
+# New grants are opt-in, independent of existing role templates.
+ROLES.update({
+    "coord_author": ["coord.read", "coord.plan", "coord.workflow"],
+    "coord_manager": ["coord.read", "coord.team", "foundry.read", "academy.read", "coord.kpi"],
+    "coord_reviewer": ["coord.read", "coord.review", "coord.design_review", "foundry.read", "academy.read"],
+    "coord_approver": ["coord.read", "coord.approve", "foundry.read", "academy.read"],
+    "coordinator": ["coord.read", "coord.coordinate"],
+    "coord_observer": ["coord.read", "coord.kpi"],
+    "coord_auditor": ["coord.read", "audit.read"],
+})
+CAPABILITIES |= frozenset(cap for caps in ROLES.values() for cap in caps if cap.startswith("coord."))
 DEPARTMENTS = [
     ("leadership", "الإدارة العليا والتخطيط", "Leadership and planning"),
     (

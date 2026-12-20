@@ -54,6 +54,8 @@ app.include_router(factory_router)
 from apps.api.routers.workforce_v3 import router as workforce_router
 app.include_router(workforce_router)
 from apps.api.routers.academy_v4 import router as academy_router
+from apps.api.routers.coordination import router as coordination_router
+app.include_router(coordination_router)
 app.include_router(academy_router)
 
 @app.exception_handler(ScopeDenied)
