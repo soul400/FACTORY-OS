@@ -12,15 +12,16 @@ const input="block w-full rounded-lg border p-2 text-sm";
 export function Coordination({unitId}:{unitId:string}){
  const {lang}=useLang(),ar=lang==="ar",t=(a:string,b:string)=>ar?a:b,w=(s:string)=>ar?words[s]||s:s.replaceAll("_"," ");
  const [tab,setTab]=useState(0),[board,setBoard]=useState<Row|null>(null),[error,setError]=useState(""),[busy,setBusy]=useState(false),[refresh,setRefresh]=useState(0),[base,setBase]=useState<Row|null>(null),[num,setNum]=useState(1),[note,setNote]=useState("");
+ const [cursor,setCursor]=useState("");
  const url=API_URL+"/api/v2/factory/coordination/"+unitId;
  const kind=({1:"Team",3:"Plan",5:"Workflow"} as Record<number,string>)[tab];
  useEffect(()=>{const ctrl=new AbortController();setBoard(null);setError("");
- apiFetch(url,{signal:ctrl.signal}).then(async r=>{if(!r.ok)throw Error(String(r.status));const data=await r.json();if(!ctrl.signal.aborted)setBoard(data)}).catch(e=>{if(!ctrl.signal.aborted)setError(e.message)});
- return ()=>ctrl.abort()},[url,refresh]);
+ apiFetch(url+"?after="+encodeURIComponent(cursor),{signal:ctrl.signal}).then(async r=>{if(!r.ok)throw Error(String(r.status));const data=await r.json();if(!ctrl.signal.aborted)setBoard(data)}).catch(e=>{if(!ctrl.signal.aborted)setError(e.message)});
+ return ()=>ctrl.abort()},[url,refresh,cursor]);
  function reset(){setBase(null);setNum(1);setNote("");setError("")}
  async function save(path:string,body:Row){
  if(busy)return;setBusy(true);setError("");
- try{const r=await apiFetch(url+path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...body,request_id:crypto.randomUUID()})});if(!r.ok)throw Error(String(r.status));reset();setRefresh(x=>x+1)}
+ try{const r=await apiFetch(url+path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({...body,request_id:crypto.randomUUID()})});if(!r.ok)throw Error(String(r.status));reset();setCursor("");setRefresh(x=>x+1)}
  catch(e){setError((e as Error).message)}finally{setBusy(false)}
  }
  function submit(e:FormEvent<HTMLFormElement>){
@@ -36,6 +37,8 @@ export function Coordination({unitId}:{unitId:string}){
  {error&&<p role="alert">{t("تعذر إتمام الطلب. تحقق من الوحدة والحقول والصلاحيات.","Check the selected unit, fields and permissions.")} {error}</p>}
  {!board&&!error&&<p role="status">{t("تحميل…","Loading…")}</p>}
  {board&&<>
+ {cursor&&<button className={btn} onClick={()=>setCursor("")}>{t("الأولى","First page")}</button>}
+ {board.after&&<button className={btn} onClick={()=>setCursor(board.after)}>{t("التالية","Next page")}</button>}
  <p className="text-sm">{t("وقت القياس","Measured at")} {new Date(board.as_of).toLocaleString(ar?"ar":"en")} <button className={btn} onClick={()=>setRefresh(x=>x+1)}>{t("إعادة التحميل","Reload")}</button></p>
  {tab===0&&<aside className={card}><h3>{t("تنبيهات الوحدة","Unit notifications")}</h3>{!board.notifications.length&&<p>{t("لا تنبيهات","No notifications")}</p>}{board.notifications.map((n:Row,i:number)=><p key={i}>{n.title} · {w(n.action)} {n.step}</p>)}</aside>}
  {board.metrics&&[0,2,8].includes(tab)&&<div className="grid grid-cols-2 lg:grid-cols-4 gap-3">{Object.entries(board.metrics).map(([key,val])=><div className={card} key={key}><p>{w(key)}</p><strong>{val==null?t("غير متاح","Not available"):["progress","coverage","readiness","validity"].includes(key)?(Number(val)*100).toFixed(1)+"%":String(val)}</strong></div>)}</div>}
@@ -70,6 +73,7 @@ export function Coordination({unitId}:{unitId:string}){
  <p>{i+1}. {s.title} · {s.role} · {s.responsibility} · {s.due} · {t("يتبع","After")} {s.after}</p>
  <p>{s.deliverable} · {s.validation} · {w(s.gate)} · {s.competencies.join(", ")}</p>
  {s.candidate&&<p>{s.candidate} · {s.qualified?t("تأهيل صالح","Valid qualification"):t("لا تأهيل صالح","No valid qualification")} · {s.covered.join(", ")}</p>}
+ {s.explanations&&Object.entries(s.explanations as Record<string,Row>).map(([code,x])=><p key={code}>{code} · {ar?({ExactMatch:"مطابقة تامة",ApprovedEquivalence:"معادلة معتمدة",UnknownMapping:"ربط غير معروف",MissingEvidence:"دليل غير متاح",SuspendedOrStale:"تعليق أو تغير المتطلبات",InsufficientLevel:"مستوى غير كاف",IncompatibleFramework:"إطار مختلف",ExpiredQualification:"تأهيل منتهٍ",RevokedQualification:"تأهيل مسحوب"} as Record<string,string>)[x.result]:x.result}</p>)}
  <p>{s.done&&w("Complete")} {s.blocked&&w("Block")} {s.risk&&w("Risk")} {s.accepted&&w("Accept")}</p>
  {s.actions.map((a:string)=>i>0&&["Submit","Review","Reject","Approve","Cancel"].includes(a)?null:<button key={a} className={btn} disabled={busy||!note.trim()} onClick={()=>save("/"+r.id+"/events",{action:a,seq:r.records.length+1,step:i+1,note})}>{w(a)}</button>)}
  </div>)}

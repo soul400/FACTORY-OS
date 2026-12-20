@@ -96,6 +96,31 @@ ROLES.update({
     "coord_auditor": ["coord.read", "audit.read"],
 })
 CAPABILITIES |= frozenset(cap for caps in ROLES.values() for cap in caps if cap.startswith("coord."))
+ROLES["catalog_owner"] = ["registry.read","registry.author"]
+ROLES["catalog_reviewer"] = ["registry.read","registry.review"]
+ROLES["catalog_reader"] = ["registry.read"]
+CAPABILITIES |= frozenset({"registry.read","registry.author","registry.review"})
+
+def visible_capabilities(db, user_id, units):
+    """Read snapshot only. Mutations still reauthorize against live grants."""
+    user = db.get(User,user_id)
+    scope = factory(db)
+    if not user or not user.is_active or scope.status != "Active" or user.role not in ("owner","operator"):
+        return {}
+    grants = {}
+    if user.role != "owner":
+        for grant in db.scalars(select(FactoryGrant).filter_by(user_id=user_id,company_id=scope.id,revoked_at=None)):
+            grants.setdefault(grant.unit_id,set()).add(grant.capability)
+    result = {}
+    for unit in units:
+        if unit.company_id != scope.id:
+            continue
+        path = ancestors(db,unit.id,allow_archived=True)
+        active = not any(db.get(FactoryUnit,key).archived for key in path)
+        caps = CAPABILITIES if user.role=="owner" else CAPABILITIES.intersection(set().union(*(grants.get(k,set()) for k in path)))
+        result[unit.id] = sorted(c for c in caps if active or c.endswith(".read") or c=="organization.write")
+    return result
+
 DEPARTMENTS = [
     ("leadership", "الإدارة العليا والتخطيط", "Leadership and planning"),
     (

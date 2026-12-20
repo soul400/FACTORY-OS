@@ -423,16 +423,9 @@ def templates(request: Request, unit_id: str, db=Depends(get_db)):
 @router.get("/organization/units")
 def accessible_units(request: Request, db=Depends(get_db)):
     scope = s.factory(db)
-    return [
-        dict(
-            data(u),
-            capabilities=[
-                c for c in sorted(s.CAPABILITIES) if visible(db, request, c, u.id)
-            ],
-        )
-        for u in db.query(FactoryUnit).filter_by(company_id=scope.id).all()
-        if any(visible(db, request, c, u.id) for c in s.CAPABILITIES)
-    ]
+    units = db.query(FactoryUnit).filter_by(company_id=scope.id).all()
+    caps = s.visible_capabilities(db, request.state.operator_id, units)
+    return [dict(data(u), capabilities=caps[u.id]) for u in units if caps.get(u.id)]
 
 
 @router.post("/workforce/assignments", status_code=201)

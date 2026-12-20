@@ -188,6 +188,9 @@ def test_certificate_revocation():
     )
     approve(u, p)
     assert client.get(root + u).json()["metrics"]["validity"] == 1
+    assert client.get(root + u).json()["metrics"]["coverage"] == 0
+    from governance_fixture import map_legacy
+    map_legacy(client,u,p["request_id"])
     assert client.get(root + u).json()["metrics"]["coverage"] == 1
     b4.post(
         b4.A + "/certificates/" + cert["id"] + "/decisions",
@@ -195,6 +198,7 @@ def test_certificate_revocation():
         env["certifier"],
     )
     assert client.get(root + u).json()["metrics"]["validity"] == 0
+    assert client.get(root + u).json()["metrics"]["coverage"] == 0
     assert counts() == before
 
 
@@ -207,7 +211,7 @@ def test_upgrade_and_rollback():
         with engine.connect() as db:
             names = db.execute(
                 text(
-                    "select tablename from pg_tables where schemaname='public' and tablename<>'alembic_version' and tablename not like 'coordination_%'"
+                    "select tablename from pg_tables where schemaname='public' and tablename<>'alembic_version' and tablename not like 'coordination_%' and tablename not like 'governance_%'"
                 )
             ).scalars()
             return {

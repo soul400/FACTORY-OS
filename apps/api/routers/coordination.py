@@ -3,7 +3,7 @@
 from datetime import date
 from typing import Literal, Annotated
 from uuid import UUID
-from fastapi import APIRouter, Request, Depends, HTTPException
+from fastapi import Query, APIRouter, Request, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -197,9 +197,13 @@ def draft(unit: str, p: Draft, request: Request, db=Depends(get_db)):
     return dict(id=key)
 
 
-def choices(db, user, r, events, i):
+def choices(db, user, r, events, i, readable=None):
     def has(cap):
-        return allowed(db, user, "coord." + cap, r.unit_id)
+        return (
+            readable("coord." + cap)
+            if readable
+            else allowed(db, user, "coord." + cap, r.unit_id)
+        )
 
     state = status(events)
     if (
@@ -308,12 +312,22 @@ def decide(unit: str, identity: str, p: Decision, request: Request, db=Depends(g
 
 
 @router.get("/{unit}")
-def board(unit: str, request: Request, db=Depends(get_db)):
+def board(
+    unit: str,
+    request: Request,
+    db=Depends(get_db),
+    after: str = "",
+    limit: int = Query(50, ge=1, le=100),
+):
     user = request.state.operator_id
     u = scope(db, user, unit)
 
+    from core.governance.service import Catalog
+
+    caps = f.visible_capabilities(db, user, [u]).get(unit, [])
+
     def can(cap):
-        return allowed(db, user, cap, unit)
+        return cap in caps
 
     audit = can("audit.read")
     kpi = can("coord.kpi")
@@ -323,7 +337,28 @@ def board(unit: str, request: Request, db=Depends(get_db)):
         .filter_by(unit_id=unit, company_id=u.company_id)
         .order_by(Revision.version.desc(), Revision.created_at.desc(), Revision.id)
     ).all()
+    # Aggregate over the entire authorized cohort, independently of the detail cursor.
     superseded = {r.previous for r in rows}
+    histories = {}
+    for item in db.scalars(
+        select(Event)
+        .filter_by(unit_id=unit, company_id=u.company_id)
+        .order_by(Event.revision_id, Event.seq)
+    ):
+        histories.setdefault(item.revision_id, []).append(item)
+    catalog = (
+        Catalog(db, unit) if personal and any(r.kind == "Team" for r in rows) else None
+    )
+    page_start = 0
+    if after:
+        cursor = next((i for i, r in enumerate(rows) if r.id == after), None)
+        if cursor is None:
+            raise HTTPException(404, "Unknown cursor")
+        page_start = cursor + 1
+    page = {r.id for r in rows[page_start : page_start + limit]}
+    next_cursor = (
+        rows[page_start + limit - 1].id if page_start + limit < len(rows) else None
+    )
     effective = set()
     notifications = []
     result = []
@@ -332,7 +367,7 @@ def board(unit: str, request: Request, db=Depends(get_db)):
     estimates = []
     for r in rows:
         latest = r.id not in superseded
-        events = history(db, r)
+        events = histories.get(r.id, [])
         state = status(events)
         live = r.series not in effective and state == "Approve"
         if state in ("Approve", "Cancel"):
@@ -381,10 +416,24 @@ def board(unit: str, request: Request, db=Depends(get_db)):
             if personal and r.kind == "Team":
                 qualifications = subject(db, user, unit, candidate) if candidate else []
                 certs = [q for q in qualifications or [] if q["status"] == "Qualified"]
-                codes = {
-                    c["code"] for q in certs for c in q["competencies"] if c["passed"]
+                explanations = {
+                    code: catalog.explain(r.id, i, code, qualifications)
+                    for code in s["competencies"]
                 }
-                matched = set(s["competencies"]) & codes
+                matched = {
+                    code
+                    for code, explanation in explanations.items()
+                    if explanation["result"] in ("ExactMatch", "ApprovedEquivalence")
+                }
+                entry["explanations"] = explanations
+                entry["boundaries"] = dict(
+                    nominated=candidate is not None,
+                    employment_eligibility="NotAuthorized",
+                    agreement=None,
+                    assignment=None,
+                    execution="NotAuthorized",
+                    operational_performance=None,
+                )
                 entry.update(
                     candidate=candidate,
                     qualified=bool(certs) if candidate else None,
@@ -405,12 +454,14 @@ def board(unit: str, request: Request, db=Depends(get_db)):
                     risk=risk,
                     accepted=observed,
                     actions=(
-                        choices(db, user, r, events, i)
-                        if latest and not u.archived
+                        choices(db, user, r, events, i, can)
+                        if r.id in page and latest and not u.archived
                         else []
                     ),
                 )
             )
+        if r.id not in page:
+            continue
         records = [
             dict(
                 seq=e.seq,
@@ -457,6 +508,7 @@ def board(unit: str, request: Request, db=Depends(get_db)):
     return dict(
         as_of=utcnow(),
         records=result,
+        after=next_cursor,
         metrics=metrics if kpi else None,
         notifications=notifications,
         personal=personal,
