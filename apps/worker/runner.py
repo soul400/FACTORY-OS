@@ -37,7 +37,7 @@ def run_once(worker_id: str) -> bool:
         task = claim_next_queued_task(db, worker_id=worker_id)
         if task is None:
             return False
-        logger.info("Claimed task %s (%s)", task.id, task.title)
+        logger.info("Claimed task %s", task.id)
         stop_renewal = Event()
         task_id, token, generation = task.id, task.lease_token, task.lease_generation
         def renew():
