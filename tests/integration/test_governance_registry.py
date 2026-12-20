@@ -201,7 +201,7 @@ def test_governance_migration_preserves_history_and_atomic_rollback():
         with engine.connect() as db:
             names = db.execute(
                 text(
-                    "select tablename from pg_tables where schemaname='public' and tablename<>'alembic_version' and tablename not like 'governance_%'"
+                    "select tablename from pg_tables where schemaname='public' and tablename<>'alembic_version' and tablename not like 'governance_%' and tablename not like 'talent_%'"
                 )
             ).scalars()
             return {

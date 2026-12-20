@@ -100,6 +100,14 @@ ROLES["catalog_owner"] = ["registry.read","registry.author"]
 ROLES["catalog_reviewer"] = ["registry.read","registry.review"]
 ROLES["catalog_reader"] = ["registry.read"]
 CAPABILITIES |= frozenset({"registry.read","registry.author","registry.review"})
+# Explicit opt-in grants. Do not expand previously defined role templates.
+_talent_base = ["talent.discover", "talent.read"]
+for _role, _extra in {
+    "reader": [], "author": ["author"], "reviewer": ["review", "publish"],
+    "moderator": ["suspend"], "auditor": ["audit"], "editor": ["catalog"],
+}.items():
+    ROLES["talent_" + _role] = _talent_base + ["talent." + key for key in _extra]
+    CAPABILITIES |= frozenset(ROLES["talent_" + _role])
 
 def visible_capabilities(db, user_id, units):
     """Read snapshot only. Mutations still reauthorize against live grants."""

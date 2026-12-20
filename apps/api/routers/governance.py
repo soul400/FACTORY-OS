@@ -22,8 +22,8 @@ def can(db, user, unit, cap):
         return False
 
 
-def access(db, user, unit, write=None):
-    u = f.authorize(db, user, "registry.read", unit)
+def access(db, user, unit, write=None, gate="registry.read"):
+    u = f.authorize(db, user, gate, unit)
     if write:
         # Serialize registry writes per unit, then recheck authority after lock acquisition.
         db.execute(select(FactoryUnit).filter_by(id=unit).with_for_update())
@@ -40,7 +40,7 @@ def access(db, user, unit, write=None):
             .order_by(FactoryGrant.id)
             .with_for_update(read=True)
         )
-        f.authorize(db, user, "registry.read", unit)
+        f.authorize(db, user, gate, unit)
         f.authorize(db, user, write, unit)
     return u
 
