@@ -23,3 +23,20 @@ def assert_framework_draft_survives_refresh(page):
     assert refreshed.value.status == 200
     expect(page.get_by_text("Refreshing…", exact=True)).to_have_count(0)
     expect(description).to_have_value(original)
+
+
+def assert_saved_notice_follows_language(page):
+    expect(
+        page.get_by_text("Saved without rewriting previous evidence.", exact=True)
+    ).to_be_visible()
+    page.get_by_role("button", name="عربي", exact=True).click()
+    expect(
+        page.get_by_text("حُفظ السجل دون تغيير الأدلة السابقة.", exact=True)
+    ).to_be_visible()
+    expect(
+        page.get_by_text("Saved without rewriting previous evidence.", exact=True)
+    ).to_have_count(0)
+    page.get_by_role("button", name="EN", exact=True).click()
+    expect(
+        page.get_by_text("Saved without rewriting previous evidence.", exact=True)
+    ).to_be_visible()
