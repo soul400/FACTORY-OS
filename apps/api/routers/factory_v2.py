@@ -1164,7 +1164,7 @@ def approval_rows(request: Request, db=Depends(get_db)):
     pairs = (
         db.query(ApprovalRequest, Task)
         .join(Task, Task.id == ApprovalRequest.task_id)
-        .filter(Task.company_id == s.factory(db).id)
+        .filter(Task.company_id == s.factory(db).id,Task.academy_activity_id.is_(None))
         .all()
     )
     return [
@@ -1194,7 +1194,7 @@ def approval_decide(
         raise HTTPException(422, "Invalid approval decision") from exc
     a = db.get(ApprovalRequest, approval_id)
     t = db.get(Task, a.task_id) if a else None
-    if not t or t.company_id != s.factory(db).id:
+    if not t or t.company_id != s.factory(db).id or t.academy_activity_id:
         raise HTTPException(404, "Approval not found")
     auth(db, request, "tasks.manage", s.placement(db, t.assignment_id).unit_id)
     t = lock_task(db, t.id)
@@ -1241,7 +1241,7 @@ def tasks(request: Request, db=Depends(get_db)):
     rows = (
         db.query(Task)
         .filter_by(company_id=s.factory(db).id)
-        .filter(Task.foundry_revision_id.is_(None))
+        .filter(Task.foundry_revision_id.is_(None),Task.academy_activity_id.is_(None))
         .order_by(Task.created_at.desc())
         .limit(100)
         .all()
@@ -1289,7 +1289,7 @@ def new_task(payload: TaskInput, request: Request, db=Depends(get_db)):
 @router.post("/tasks/{task_id}/{action}")
 def task_action(task_id: str, action: str, request: Request, db=Depends(get_db)):
     t = db.get(Task, task_id)
-    if not t or t.company_id != s.factory(db).id:
+    if not t or t.company_id != s.factory(db).id or t.academy_activity_id:
         raise HTTPException(404, "Task not found")
     auth(db, request, "tasks.manage", s.placement(db, t.assignment_id).unit_id)
     if action not in {"cancel", "retry"}:

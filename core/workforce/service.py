@@ -569,6 +569,8 @@ def latest_revision(db, employee):
 
 
 def ensure_idle(db, employee):
+    from core.academy.service import ensure_idle as academy_idle
+    academy_idle(db, employee.agent_id)
     require(
         not db.query(TechnicalValidation)
         .filter_by(agent_id=employee.agent_id, finalized_at=None)
@@ -898,6 +900,9 @@ def validation_agent(db, task, live_agent):
 
 
 def validation_limits(db, task, limits):
+    if task.academy_activity_id:
+        from core.academy.service import limits as academy_limits
+        return academy_limits(db, task, limits)
     if task.foundry_revision_id:
         cfg = db.get(EmployeeRevision, task.foundry_revision_id).configuration["limits"]
         return replace(
@@ -908,6 +913,9 @@ def validation_limits(db, task, limits):
 
 
 def pinned_reference_ids(db, task):
+    if task.academy_activity_id:
+        from core.academy.service import reference_ids
+        return reference_ids(db, task)
     if not task.foundry_revision_id:
         return None
     revision = db.get(EmployeeRevision, task.foundry_revision_id)
@@ -1058,7 +1066,7 @@ def passport(db, actor, revision):
         .order_by(FoundryDecision.created_at)
         .all()
     )
-    return {
+    result = {
         "employee_id": employee.id,
         "agent_id": employee.agent_id,
         "employee_revision_id": revision.id,
@@ -1113,3 +1121,10 @@ def passport(db, actor, revision):
             for r in decisions
         ],
     }
+
+    try:
+        from core.academy.service import passport as academy_passport
+        result['academy']=academy_passport(db,actor,revision)
+    except ScopeDenied:
+        pass
+    return result

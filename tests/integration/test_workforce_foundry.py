@@ -659,7 +659,7 @@ def test_0011_upgrade_preserves_all_0010_rows_without_adoption():
                     str(x)
                     for x in db.execute(
                         text(
-                            "select to_jsonb(t) - 'manufactured' - 'foundry_revision_id' - 'technical_validation' from \""
+                            "select to_jsonb(t) - 'manufactured' - 'foundry_revision_id' - 'technical_validation' - 'academy_activity_id' from \""
                             + table
                             + '" t'
                         )

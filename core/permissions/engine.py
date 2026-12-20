@@ -105,7 +105,7 @@ def authorize_tool_call(db: Session, *, agent: Agent, task_id: str,
     if actual not in (agent.permission_classes or []):
         return deny("Agent lacks registered permission", "class")
     policies = db.query(PermissionPolicy).filter(or_(PermissionPolicy.agent_id == agent.id, PermissionPolicy.agent_id.is_(None))).all()
-    approval_required = actual in APPROVAL_REQUIRED_BY_DEFAULT
+    approval_required = actual in APPROVAL_REQUIRED_BY_DEFAULT or bool(task.academy_activity_id and tool_name == "workspace_write")
     for policy in policies:
         if actual in policy.denied_classes or actual not in policy.allowed_classes:
             return deny("Permission denied by policy")
