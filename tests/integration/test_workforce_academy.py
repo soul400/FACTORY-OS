@@ -529,7 +529,7 @@ def test_0012_upgrade_preserves_b3_records_and_refuses_populated_downgrade():
                     ).scalars()
                 )
                 for n in names
-                if not n.startswith(("academy_", "coordination_", "governance_"))
+                if not n.startswith(("academy_", "coordination_", "governance_", "talent_"))
             }
 
     before = snapshot()

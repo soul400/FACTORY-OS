@@ -211,7 +211,7 @@ def test_upgrade_and_rollback():
         with engine.connect() as db:
             names = db.execute(
                 text(
-                    "select tablename from pg_tables where schemaname='public' and tablename<>'alembic_version' and tablename not like 'coordination_%' and tablename not like 'governance_%'"
+                    "select tablename from pg_tables where schemaname='public' and tablename<>'alembic_version' and tablename not like 'coordination_%' and tablename not like 'governance_%' and tablename not like 'talent_%'"
                 )
             ).scalars()
             return {
