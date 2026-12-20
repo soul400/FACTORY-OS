@@ -129,6 +129,7 @@ class Task(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    academy_activity_id: Mapped[str | None] = mapped_column(ForeignKey('academy_activities.id', deferrable=True, initially='DEFERRED'))
     foundry_revision_id: Mapped[str | None] = mapped_column(String(36))
     title: Mapped[str] = mapped_column(String(250), nullable=False)
     objective: Mapped[str] = mapped_column(Text, nullable=False)
@@ -686,3 +687,5 @@ class CompanyMemory(Base):
 # Register additive factory metadata after all reused models have been declared.
 from core.factory import models as factory_models  # noqa: E402,F401
 from core.workforce import models as workforce_models  # noqa: E402,F401
+
+from core.academy import models as academy_models  # noqa: E402,F401

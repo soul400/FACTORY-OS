@@ -46,6 +46,7 @@ CAPABILITIES = frozenset(
         "resources.write",
         "audit.read",
         "foundry.read", "foundry.design", "foundry.review", "foundry.validate",
+        "academy.read", "academy.design", "academy.review", "academy.train", "academy.assess", "academy.evaluate", "academy.certify",
     }
 )
 ROLES = {
@@ -79,6 +80,11 @@ ROLES['reviewer'] += ['foundry.read', 'foundry.review']
 ROLES['auditor'] += ['foundry.read']
 ROLES['workforce_designer'] = ['foundry.read','foundry.design','knowledge.read','skills.read']
 ROLES['technical_reviewer'] = ['foundry.read','foundry.review','foundry.validate','knowledge.read','skills.read']
+ROLES['academy_designer'] = ['academy.read','academy.design','foundry.read','knowledge.read','skills.read']
+ROLES['academy_reviewer'] = ['academy.read','academy.review','foundry.read','knowledge.read','skills.read']
+ROLES['academy_trainer'] = ['academy.read','academy.train','foundry.read','knowledge.read','skills.read']
+ROLES['academy_examiner'] = ['academy.read','academy.assess','foundry.read','knowledge.read','skills.read']
+ROLES['academy_certifier'] = ['academy.read','academy.evaluate','academy.certify','foundry.read','knowledge.read','skills.read']
 DEPARTMENTS = [
     ("leadership", "الإدارة العليا والتخطيط", "Leadership and planning"),
     (
@@ -286,7 +292,13 @@ def task_authority(db, task):
     actor = db.get(FactoryTaskAuthority, task.id)
     if not actor:
         raise ScopeDenied("Task has no factory authority")
-    authorize(db, actor.user_id, "foundry.validate" if task.foundry_revision_id else "tasks.execute", p.unit_id)
+    if task.academy_activity_id:
+        from core.academy.models import AcademyActivity
+        activity=db.get(AcademyActivity,task.academy_activity_id)
+        if not activity: raise ScopeDenied('Academy ticket required')
+        cap='academy.assess' if activity.phase=='Final' else 'academy.train'
+    else: cap='foundry.validate' if task.foundry_revision_id else 'tasks.execute'
+    authorize(db, actor.user_id, cap, p.unit_id)
     return p
 
 

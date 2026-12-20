@@ -72,7 +72,11 @@ def _check_policy(db, task):
     if agent and agent.manufactured:
         from core.workforce.service import validation_agent
         try:
-            agent = validation_agent(db, task, agent)
+            if task.academy_activity_id:
+                from core.academy.service import runtime_agent
+                agent = runtime_agent(db, task, agent)
+            else:
+                agent = validation_agent(db, task, agent)
         except ScopeDenied as exc:
             raise RuntimeDenied(str(exc)) from exc
     if not agent or agent.lifecycle_status != "Active":
@@ -108,6 +112,8 @@ def _finish(db, task, execution, status, trace, *, error=None):
     parent_id = task.parent_task_id
     from core.workforce.service import finalize_validation
     finalize_validation(db, task)
+    from core.academy.service import finalize
+    finalize(db, task)
     db.commit()
     try:
         reconcile_parent(db, parent_id)

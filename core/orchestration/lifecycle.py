@@ -121,6 +121,8 @@ def request_cancellation(db, task):
     audit(db, task, "task.cancel_requested")
     from core.workforce.service import finalize_validation
     finalize_validation(db, task)
+    from core.academy.service import finalize
+    finalize(db, task)
     for child in children:
         if child.status not in TERMINAL:
             request_cancellation(db, child)
@@ -202,6 +204,8 @@ def recover_expired_leases(db):
         audit(db, task, "task.lease_recovered", {"status": task.status, "category": task.failure_category})
         from core.workforce.service import finalize_validation
         finalize_validation(db, task)
+        from core.academy.service import finalize
+        finalize(db, task)
         parents.append(task.parent_task_id)
     db.commit()
     # A failed upstream dependency must not leave its dependents queued forever.
