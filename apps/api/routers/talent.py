@@ -461,32 +461,24 @@ def profile(unit: str, identity: UUID, request: Request, db=Depends(get_db)):
             .all()
         )
     # No raw assessments, prompts, reviewer notes or unrelated certificates.
-    data["certificates"] = (
-        db.execute(
-            text("""
-        select c.id, c.created_at, c.valid_until,
-          case when e.action is not null then e.action
-               when c.valid_until<=now() then 'Expired'
-               when :status in ('Suspended','Stale') then :status
-               else 'Qualified' end as status
+    # Reuse the exact live Academy result projected above. A second time
+    # check could disagree across the expiration boundary within one response.
+    statuses = {
+        pin["certificate"]: item["status"]
+        for pin, item in zip(row.specialties, data["specialties"], strict=True)
+    }
+    metadata = db.execute(
+        text("""
+        select c.id, c.created_at, c.valid_until
         from academy_certificates c
         join academy_enrollments n on n.id=c.enrollment_id
-        left join lateral (select action from academy_certificate_events
-            where certificate_id=c.id order by created_at desc limit 1) e on true
         where c.unit_id=:unit and n.employee_revision_id=:revision
           and c.id in (select value->>'certificate' from jsonb_array_elements(cast(:pins as jsonb)))
         order by c.created_at desc,c.id
     """),
-            dict(
-                unit=unit,
-                revision=row.revision_id,
-                status=data["verification"],
-                pins=json.dumps(row.specialties),
-            ),
-        )
-        .mappings()
-        .all()
-    )
+        dict(unit=unit, revision=row.revision_id, pins=json.dumps(row.specialties)),
+    ).mappings()
+    data["certificates"] = [dict(c, status=statuses[c.id]) for c in metadata]
     data["training"] = (
         db.execute(
             text(

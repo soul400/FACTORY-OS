@@ -129,6 +129,8 @@ with sync_playwright() as pw:
             summary="Initial public description",
         ).items():
             section.locator("input[name=" + key + "]").fill(value)
+        if not ar and "certificate" in globals():
+            section.locator("input[name=certificates]").fill(certificate["id"])
         click(tr("Save draft", "حفظ المسودة"), section)
         inspect_profile()
         action("Submit", "إرسال للمراجعة")
@@ -161,6 +163,9 @@ with sync_playwright() as pw:
         expect(
             section.get_by_text(tr("Certification history", "سجل الشهادات"), exact=True)
         ).to_be_visible()
+        if not ar and "certificate" in globals():
+            expect(section.locator("article")).to_contain_text("Qualified")
+            expect(section.locator("article")).to_contain_text(certificate["id"])
         page.screenshot(
             path=str(BASE / tr("talent-en.png", "talent-ar.png")), full_page=True
         )
