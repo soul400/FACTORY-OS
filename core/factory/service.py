@@ -100,6 +100,16 @@ ROLES["catalog_owner"] = ["registry.read","registry.author"]
 ROLES["catalog_reviewer"] = ["registry.read","registry.review"]
 ROLES["catalog_reader"] = ["registry.read"]
 CAPABILITIES |= frozenset({"registry.read","registry.author","registry.review"})
+# Recruitment is a separate opt-in professional projection.
+for _role,_rights in {
+    "author":["create","match","shortlist","compare"],
+    "reviewer":["review","recommend","compare"],
+    "observer":["compare"],
+    "auditor":["audit"],
+}.items():
+    ROLES["recruitment_"+_role]=["recruitment.read"]+["recruitment."+v for v in _rights]
+    CAPABILITIES |= frozenset(ROLES["recruitment_"+_role])
+
 # Explicit opt-in grants. Do not expand previously defined role templates.
 _talent_base = ["talent.discover", "talent.read"]
 for _role, _extra in {

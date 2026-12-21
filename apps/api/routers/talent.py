@@ -84,14 +84,25 @@ def save(db, unit, actor, action, identity, sql, values):
 def evidence(db, unit, revision, ids, catalog):
     """Only certificate-backed specialties. Never project assessment bodies."""
     result = []
-    for cid in ids:
-        cert = db.query(AcademyCertificate).filter_by(id=cid, unit_id=unit).first()
-        check(cert)
-        enrollment = db.get(AcademyEnrollment, cert.enrollment_id)
-        check(
-            enrollment.employee_revision_id == revision and enrollment.unit_id == unit
+    if not ids:
+        return []
+    pins = {
+        c.id: (c, e, p)
+        for c, e, p in db.query(AcademyCertificate, AcademyEnrollment, AcademyRevision)
+        .join(
+            AcademyEnrollment, AcademyCertificate.enrollment_id == AcademyEnrollment.id
         )
-        program = db.get(AcademyRevision, enrollment.program_id)
+        .join(AcademyRevision, AcademyEnrollment.program_id == AcademyRevision.id)
+        .filter(
+            AcademyCertificate.id.in_(ids),
+            AcademyCertificate.unit_id == unit,
+            AcademyEnrollment.employee_revision_id == revision,
+            AcademyEnrollment.unit_id == unit,
+        )
+    }
+    for cid in ids:
+        check(cid in pins)
+        cert, enrollment, program = pins[cid]
         check(program.unit_id == unit)
         status = academy.certificate_state(db, cert)
         skills = []
@@ -389,49 +400,64 @@ def directory(
     if technical:
         sql += " and r.state=:technical"
         args["technical"] = technical
-    if after:
-        sql += " and md5(p.employee_id)>:after"
-        args["after"] = after.hex
-    # Limit the work of the live evidence checks, including negative filters.
-    args["take"] = limit + 1
-    rows = (
-        db.execute(text(sql + " order by md5(p.employee_id) limit :take"), args)
-        .mappings()
-        .all()
-    )
-    catalog = Catalog(db, unit) if any(r.specialties for r in rows) else None
+    args["take"] = max(25, limit)
+    args["after"] = after.hex if after else ""
     results = []
-    for row in rows[:limit]:
-        item = project(db, row, actor, rights, catalog)
-        if (
-            not item
-            or availability not in ("", "Unknown")
-            or qualification not in ("", item["verification"])
-        ):
-            continue
-        specs = item["specialties"] or [dict(status="Unknown")]
-        if not any(
-            (not certificate or s["status"] == certificate)
-            and (
-                not specialty
-                or specialty.casefold()
-                in (s.get("name_ar", "") + " " + s.get("name_en", "")).casefold()
+    catalog = None
+    last = None
+    while True:
+        rows = (
+            db.execute(
+                text(
+                    sql
+                    + " and md5(p.employee_id)>:after order by md5(p.employee_id) limit :take"
+                ),
+                args,
             )
-            and (
-                not (level or competency)
-                or any(
-                    (not level or c["level"] == level)
-                    and (not competency or c["id"] == str(competency))
-                    for c in s.get("competencies", [])
+            .mappings()
+            .all()
+        )
+        if not rows:
+            break
+        if catalog is None and any(r.specialties for r in rows):
+            catalog = Catalog(db, unit)
+        for row in rows:
+            item = project(db, row, actor, rights, catalog)
+            if (
+                not item
+                or availability not in ("", "Unknown")
+                or qualification not in ("", item["verification"])
+            ):
+                continue
+            specs = item["specialties"] or [dict(status="Unknown")]
+            if not any(
+                (not certificate or s["status"] == certificate)
+                and (
+                    not specialty
+                    or specialty.casefold()
+                    in (s.get("name_ar", "") + " " + s.get("name_en", "")).casefold()
                 )
-            )
-            for s in specs
-        ):
-            continue
-        results.append(item)
+                and (
+                    not (level or competency)
+                    or any(
+                        (not level or c["level"] == level)
+                        and (not competency or c["id"] == str(competency))
+                        for c in s.get("competencies", [])
+                    )
+                )
+                for s in specs
+            ):
+                continue
+            results.append(item)
+            if len(results) > limit:
+                return dict(items=results[:limit], after=last, rights=sorted(rights))
+            last = row.cursor_key
+        if len(rows) < args["take"]:
+            break
+        args["after"] = rows[-1].cursor_key.hex
     return dict(
         items=results,
-        after=rows[limit - 1].cursor_key if len(rows) > limit else None,
+        after=None,
         rights=sorted(rights),
     )
 
@@ -439,10 +465,13 @@ def directory(
 @router.get("/{unit}/profiles/{identity}")
 def profile(unit: str, identity: UUID, request: Request, db=Depends(get_db)):
     actor, company = authorize(db, request, unit)
-    factory.authorize(db, actor, "talent.read", unit)
     rights = rights_for(db, actor, unit)
+    if "read" not in rights:
+        raise HTTPException(403)
     row = one(db, company, unit, identity)
-    data = project(db, row, actor, rights, Catalog(db, unit))
+    data = project(
+        db, row, actor, rights, Catalog(db, unit) if row.specialties else None
+    )
     if not data:
         raise HTTPException(404)
     data["summary"] = row.summary
@@ -467,8 +496,11 @@ def profile(unit: str, identity: UUID, request: Request, db=Depends(get_db)):
         pin["certificate"]: item["status"]
         for pin, item in zip(row.specialties, data["specialties"], strict=True)
     }
-    metadata = db.execute(
-        text("""
+    metadata = (
+        []
+        if not statuses
+        else db.execute(
+            text("""
         select c.id, c.created_at, c.valid_until
         from academy_certificates c
         join academy_enrollments n on n.id=c.enrollment_id
@@ -476,8 +508,9 @@ def profile(unit: str, identity: UUID, request: Request, db=Depends(get_db)):
           and c.id in (select value->>'certificate' from jsonb_array_elements(cast(:pins as jsonb)))
         order by c.created_at desc,c.id
     """),
-        dict(unit=unit, revision=row.revision_id, pins=json.dumps(row.specialties)),
-    ).mappings()
+            dict(unit=unit, revision=row.revision_id, pins=json.dumps(row.specialties)),
+        ).mappings()
+    )
     data["certificates"] = [dict(c, status=statuses[c.id]) for c in metadata]
     data["training"] = (
         db.execute(

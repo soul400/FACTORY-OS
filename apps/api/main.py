@@ -59,6 +59,8 @@ from apps.api.routers.governance import router as governance_router
 app.include_router(governance_router)
 from apps.api.routers.talent import router as talent_router
 app.include_router(talent_router)
+from apps.api.routers.recruitment import router as recruitment_router
+app.include_router(recruitment_router)
 app.include_router(coordination_router)
 app.include_router(academy_router)
 
