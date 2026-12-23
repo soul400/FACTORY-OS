@@ -61,6 +61,8 @@ from apps.api.routers.talent import router as talent_router
 app.include_router(talent_router)
 from apps.api.routers.recruitment import router as recruitment_router
 app.include_router(recruitment_router)
+from apps.api.routers.placement_v1 import router as placement_router
+app.include_router(placement_router)
 app.include_router(coordination_router)
 app.include_router(academy_router)
 

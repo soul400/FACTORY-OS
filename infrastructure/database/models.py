@@ -689,3 +689,98 @@ from core.factory import models as factory_models  # noqa: E402,F401
 from core.workforce import models as workforce_models  # noqa: E402,F401
 
 from core.academy import models as academy_models  # noqa: E402,F401
+
+
+class CompanyCostCenter(Base):
+    __tablename__ = "company_cost_centers"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(String(64), ForeignKey("virtual_companies.id"), index=True)
+    code: Mapped[str] = mapped_column(String(64), index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    allocated_budget: Mapped[float] = mapped_column(Float, default=0.0)
+    reserved_budget: Mapped[float] = mapped_column(Float, default=0.0)
+    currency: Mapped[str] = mapped_column(String(16), default="USD")
+    status: Mapped[str] = mapped_column(String(32), default="Active")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PlacementRequest(Base):
+    __tablename__ = "placement_requests"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(String(64), ForeignKey("virtual_companies.id"), index=True)
+    unit_id: Mapped[str] = mapped_column(String(64), index=True)
+    recruitment_request_id: Mapped[str] = mapped_column(String(64), index=True)
+    candidate_employee_id: Mapped[str] = mapped_column(String(64), index=True)
+    candidate_revision_id: Mapped[str] = mapped_column(String(64), index=True)
+    cost_center_id: Mapped[str] = mapped_column(String(64), ForeignKey("company_cost_centers.id"), index=True)
+    requested_by: Mapped[str] = mapped_column(String(120))
+    start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    end_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    reserved_amount: Mapped[float] = mapped_column(Float, default=0.0)
+    status: Mapped[str] = mapped_column(String(32), default="PendingApproval", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PlacementAuthorization(Base):
+    __tablename__ = "placement_authorizations"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    placement_request_id: Mapped[str] = mapped_column(String(64), ForeignKey("placement_requests.id"), unique=True)
+    reviewer_id: Mapped[str] = mapped_column(String(120))
+    decision: Mapped[str] = mapped_column(String(32))  # Approved | Rejected
+    reason: Mapped[str] = mapped_column(Text, default="")
+    decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PlacementAgreement(Base):
+    __tablename__ = "placement_agreements"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    placement_request_id: Mapped[str] = mapped_column(String(64), ForeignKey("placement_requests.id"), unique=True)
+    company_id: Mapped[str] = mapped_column(String(64), ForeignKey("virtual_companies.id"), index=True)
+    candidate_employee_id: Mapped[str] = mapped_column(String(64), index=True)
+    assignment_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    status: Mapped[str] = mapped_column(String(32), default="Active", index=True)  # Active | Revoked | Cancelled | Completed
+    runtime_activation_authorized: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class EmployeeCapacityWindow(Base):
+    __tablename__ = "employee_capacity_windows"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    candidate_employee_id: Mapped[str] = mapped_column(String(64), index=True)
+    company_id: Mapped[str] = mapped_column(String(64), ForeignKey("virtual_companies.id"), index=True)
+    placement_request_id: Mapped[str] = mapped_column(String(64), ForeignKey("placement_requests.id"), index=True)
+    start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    end_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    status: Mapped[str] = mapped_column(String(32), default="Reserved", index=True)  # Reserved | Released
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CompanyAccountingHold(Base):
+    __tablename__ = "company_accounting_holds"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    company_id: Mapped[str] = mapped_column(String(64), ForeignKey("virtual_companies.id"), index=True)
+    cost_center_id: Mapped[str] = mapped_column(String(64), ForeignKey("company_cost_centers.id"), index=True)
+    placement_request_id: Mapped[str] = mapped_column(String(64), ForeignKey("placement_requests.id"), unique=True)
+    amount: Mapped[float] = mapped_column(Float, default=0.0)
+    status: Mapped[str] = mapped_column(String(32), default="Held", index=True)  # Held | Released
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class PlacementHistory(Base):
+    __tablename__ = "placement_history"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    placement_request_id: Mapped[str] = mapped_column(String(64), ForeignKey("placement_requests.id"), index=True)
+    company_id: Mapped[str] = mapped_column(String(64), index=True)
+    actor_id: Mapped[str] = mapped_column(String(120))
+    event_type: Mapped[str] = mapped_column(String(64), index=True)
+    details: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
