@@ -93,15 +93,20 @@ def verify_recruitment(
         raise ValueError("Recruitment request has expired")
     if rec_row[5]:
         raise ValueError("Recruitment request has been superseded")
-    if candidate_employee_id and rec_row[4]:
+    if candidate_employee_id:
+        if not rec_row[4]:
+            raise ValueError("Recommended recruitment request is missing a matching run")
         matched = db.execute(
             text(
-                "SELECT 1 FROM talent_matches WHERE run = :run AND employee = :emp AND (result->>'eligible')::boolean = true"
+                "SELECT m.profile FROM talent_matches m "
+                "JOIN talent_profiles tp ON tp.id = m.profile "
+                "WHERE m.run = :run AND m.employee = :emp AND (m.result->>'eligible')::boolean = true "
+                "AND (:rev_id IS NULL OR tp.employee_revision_id = :rev_id)"
             ),
-            {"run": rec_row[4], "emp": candidate_employee_id},
+            {"run": rec_row[4], "emp": candidate_employee_id, "rev_id": candidate_revision_id},
         ).first()
         if not matched:
-            raise ValueError("Candidate employee is not eligible in the recommended run")
+            raise ValueError("Candidate employee or revision is not eligible in the recommended run")
 
 
 def request_placement(
