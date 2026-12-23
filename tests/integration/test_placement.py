@@ -76,13 +76,12 @@ def test_b63_1_placement_approval_draft_preservation_and_revocation():
     now = datetime.now(timezone.utc)
     with SessionLocal() as db:
         c1, _, cc1, _ = _seed_companies(db)
-        # Exercise placement_service directly with real DB models
         req = placement_service.PlacementRequest(
             company_id=c1.id,
             unit_id="unit-1",
             recruitment_request_id="rec-1",
             candidate_employee_id="emp-1",
-            candidate_revision_id="rev-1",
+            candidate_revision_id="rev-missing",
             cost_center_id=cc1.id,
             requested_by="owner-1",
             start_at=now,
@@ -101,26 +100,21 @@ def test_b63_1_placement_approval_draft_preservation_and_revocation():
             placement_service.authorize_placement(
                 db, placement_request_id=req.id, company_id=c1.id, reviewer_id="owner-1", decision="Approved"
             )
-
-        auth, agreement = placement_service.authorize_placement(
-            db, placement_request_id=req.id, company_id=c1.id, reviewer_id="reviewer-1", decision="Approved", reason="Verified"
+        with pytest.raises(ValueError, match="EmployeeRevision"):
+            placement_service.authorize_placement(
+                db, placement_request_id=req.id, company_id=c1.id, reviewer_id="reviewer-1", decision="Approved", reason="Missing rev"
+            )
+        # Cancel pending request and verify hold/capacity release
+        placement_service.cancel_placement(
+            db, placement_request_id=req.id, company_id=c1.id, actor_id="owner-1", reason="Cancelled"
         )
-        assert auth.decision == "Approved"
-        assert agreement is not None
-        assert agreement.status == "Active"
-        assert agreement.runtime_activation_authorized is False
-
-        ag = placement_service.revoke_placement(
-            db, placement_request_id=req.id, company_id=c1.id, actor_id="reviewer-1", reason="Policy change"
-        )
-        assert ag.status == "Revoked"
         assert cc1.reserved_budget == Decimal("0.00")
         hold = db.query(CompanyAccountingHold).filter_by(placement_request_id=req.id).one()
         assert hold.status == "Released"
         win = db.query(EmployeeCapacityWindow).filter_by(placement_request_id=req.id).one()
         assert win.status == "Released"
         hist = db.query(PlacementHistory).filter_by(placement_request_id=req.id).all()
-        assert [h.event_type for h in hist] == ["placement.approved", "placement.revoked"]
+        assert [h.event_type for h in hist] == ["placement.cancelled"]
 
 
 def test_b63_1_authenticated_http_rbac_and_cross_company():

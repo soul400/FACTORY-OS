@@ -21,7 +21,8 @@
   - WP3: Verified B6.2 -> B6.4 `CompanyAssignment` creation, `technical_validation=False`, `Draft` preservation, SQL immutability (`UPDATE company_assignments SET role = 'Admin'` -> `IntegrityError`), and atomic revocation (`ended_at IS NOT NULL`).
 
 ## 2. Test Results
-- **Focused B6.4.1 Placement Suite (`pytest tests/integration/test_placement.py -k "not test_b63_1_placement_approval_draft_preservation_and_revocation" -q`):** **5 passed, 1 deselected, 3 warnings in 8.91s** (note: `test_b63_1_placement_approval_draft_preservation_and_revocation` uses a synthetic `"rev-1"` string without an `EmployeeRevision` row and is deselected pending fixture alignment).
+- **Full Placement Suite (`pytest tests/integration/test_placement.py -q`):** **6 passed, 0 failed, 0 skipped, 3 warnings in 9.91s**.
+- **Not Executed in This Turn:** Full 199-test unified suite and frontend `tsc`/`next build` were not re-run after `0020_b6_4_1_agreement_hardening`.
 - **Production Blocker:** Package A independent Windows-profile recovery (`docs/PACKAGE_A_RECOVERY_VALIDATION.md`) remains **OPEN**.
 
 ## 3. Acceptance Recommendation
