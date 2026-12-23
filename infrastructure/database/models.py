@@ -649,6 +649,7 @@ class CompanyMembership(Base):
 class CompanyAssignment(Base):
     __tablename__ = 'company_assignments'
     technical_validation: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    placement_agreement_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("placement_agreements.id"), nullable=True)
     __table_args__ = (
         UniqueConstraint('id','company_id',name='uq_company_assignment_scope'),
         UniqueConstraint('id','company_id','agent_id',name='uq_company_assignment_identity'),

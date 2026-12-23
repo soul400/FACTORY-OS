@@ -4,6 +4,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 from infrastructure.database.models import (
     CompanyAccountingHold,
+    CompanyAssignment,
     CompanyCostCenter,
     EmployeeCapacityWindow,
     PlacementAgreement,
@@ -11,6 +12,7 @@ from infrastructure.database.models import (
     PlacementHistory,
     PlacementRequest,
 )
+from core.workforce.models import EmployeeRevision
 
 
 def _utcnow() -> datetime:
@@ -300,6 +302,28 @@ def authorize_placement(
 
     agreement = None
     if decision == "Approved":
+        rev = (
+            db.query(EmployeeRevision)
+            .filter(EmployeeRevision.id == req.candidate_revision_id)
+            .first()
+        )
+        if not rev or rev.employee_id != req.candidate_employee_id:
+            raise ValueError("Candidate EmployeeRevision not found or mismatched")
+        if rev.state != "TechnicallyValidated":
+            raise ValueError("EmployeeRevision must be TechnicallyValidated")
+        existing_active = (
+            db.query(CompanyAssignment)
+            .filter(
+                CompanyAssignment.company_id == req.company_id,
+                CompanyAssignment.agent_id == rev.agent_id,
+                CompanyAssignment.ended_at.is_(None),
+            )
+            .with_for_update()
+            .first()
+        )
+        if existing_active:
+            raise ValueError("Active CompanyAssignment already exists for this agent in this company")
+
         req.status = "Approved"
         agreement = PlacementAgreement(
             placement_request_id=req.id,
@@ -309,13 +333,34 @@ def authorize_placement(
             runtime_activation_authorized=False,  # Never auto-activate Draft agents
         )
         db.add(agreement)
+        db.flush()
+
+        assignment = CompanyAssignment(
+            company_id=req.company_id,
+            agent_id=rev.agent_id,
+            version_id=rev.agent_version_id,
+            role="DigitalEmployee",
+            technical_validation=False,
+            placement_agreement_id=agreement.id,
+            started_at=_utcnow(),
+            ended_at=None,
+        )
+        db.add(assignment)
+        db.flush()
+
+        agreement.assignment_id = assignment.id
         _record_history(
             db,
             placement_request_id=req.id,
             company_id=req.company_id,
             actor_id=reviewer_id,
             event_type="placement.approved",
-            details={"reason": reason, "runtime_activation_authorized": False},
+            details={
+                "reason": reason,
+                "assignment_id": assignment.id,
+                "technical_validation": False,
+                "runtime_activation_authorized": False,
+            },
         )
     else:
         req.status = "Rejected"
@@ -395,8 +440,21 @@ def revoke_placement(
     )
     if not agreement or agreement.status != "Active":
         raise ValueError("Active PlacementAgreement not found")
+    now = _utcnow()
     agreement.status = "Revoked"
-    agreement.revoked_at = _utcnow()
+    agreement.revoked_at = now
+    if agreement.assignment_id:
+        assignment = (
+            db.query(CompanyAssignment)
+            .filter(
+                CompanyAssignment.id == agreement.assignment_id,
+                CompanyAssignment.company_id == company_id,
+            )
+            .with_for_update()
+            .first()
+        )
+        if assignment and assignment.ended_at is None:
+            assignment.ended_at = now
     req.status = "Revoked"
     _release_holds(db, req)
     _record_history(

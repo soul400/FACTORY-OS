@@ -193,6 +193,13 @@ def test_b63_1_positive_real_b62_to_placement_e2e(isolated_clients):
         comp_id, unit_id = tr_row[0], tr_row[1]
         emp_id, rev_id = tm_row[0], tm_row[1]
 
+        # Close prior B3/B4 technical validation assignment so employee is ready for operational placement
+        db.execute(
+            text("UPDATE company_assignments SET ended_at = now() WHERE company_id = :cid AND ended_at IS NULL"),
+            {"cid": comp_id},
+        )
+        db.flush()
+
         cc = placement_service.create_cost_center(
             db, company_id=comp_id, code="CC-E2E", name="E2E Ops", allocated_budget=Decimal("1000.00")
         )
@@ -222,12 +229,32 @@ def test_b63_1_positive_real_b62_to_placement_e2e(isolated_clients):
         assert auth.decision == "Approved"
         assert agreement is not None
         assert agreement.status == "Active"
+        assert agreement.assignment_id is not None
         assert agreement.runtime_activation_authorized is False
+
+        from infrastructure.database.models import Agent, CompanyAssignment
+        assignment = db.get(CompanyAssignment, agreement.assignment_id)
+        assert assignment is not None
+        assert assignment.technical_validation is False
+        assert assignment.placement_agreement_id == agreement.id
+        assert assignment.ended_at is None
+        agent = db.get(Agent, assignment.agent_id)
+        assert agent.lifecycle_status == "Draft"
+
+        db.commit()
+
+        # Verify SQL immutability guards on placement_authorizations & company_assignments
+        from sqlalchemy.exc import IntegrityError
+        with pytest.raises(IntegrityError):
+            db.execute(text("UPDATE company_assignments SET role = 'Admin' WHERE id = :aid"), {"aid": assignment.id})
+        db.rollback()
 
         ag = placement_service.revoke_placement(
             db, placement_request_id=req.id, company_id=comp_id, actor_id="e2e-reviewer", reason="E2E revoked"
         )
         assert ag.status == "Revoked"
+        assignment = db.get(CompanyAssignment, agreement.assignment_id)
+        assert assignment.ended_at is not None
         assert cc.reserved_budget == Decimal("0.00")
         assert hold.status == "Released"
         assert win.status == "Released"
