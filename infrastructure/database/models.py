@@ -1,5 +1,6 @@
 """Core Phase 1 relational database models for FACTORY OS."""
 
+from decimal import Decimal
 from datetime import datetime, timezone
 import uuid
 from sqlalchemy import (
@@ -7,6 +8,7 @@ from sqlalchemy import (
     CheckConstraint, ForeignKeyConstraint, Index, text, true, false,
     DateTime,
     Float,
+    Numeric,
     ForeignKey,
     Integer,
     JSON,
@@ -698,8 +700,8 @@ class CompanyCostCenter(Base):
     company_id: Mapped[str] = mapped_column(String(64), ForeignKey("virtual_companies.id"), index=True)
     code: Mapped[str] = mapped_column(String(64), index=True)
     name: Mapped[str] = mapped_column(String(200))
-    allocated_budget: Mapped[float] = mapped_column(Float, default=0.0)
-    reserved_budget: Mapped[float] = mapped_column(Float, default=0.0)
+    allocated_budget: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal("0.00"))
+    reserved_budget: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal("0.00"))
     currency: Mapped[str] = mapped_column(String(16), default="USD")
     status: Mapped[str] = mapped_column(String(32), default="Active")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -718,7 +720,7 @@ class PlacementRequest(Base):
     requested_by: Mapped[str] = mapped_column(String(120))
     start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     end_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    reserved_amount: Mapped[float] = mapped_column(Float, default=0.0)
+    reserved_amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal("0.00"))
     status: Mapped[str] = mapped_column(String(32), default="PendingApproval", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -768,7 +770,7 @@ class CompanyAccountingHold(Base):
     company_id: Mapped[str] = mapped_column(String(64), ForeignKey("virtual_companies.id"), index=True)
     cost_center_id: Mapped[str] = mapped_column(String(64), ForeignKey("company_cost_centers.id"), index=True)
     placement_request_id: Mapped[str] = mapped_column(String(64), ForeignKey("placement_requests.id"), unique=True)
-    amount: Mapped[float] = mapped_column(Float, default=0.0)
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal("0.00"))
     status: Mapped[str] = mapped_column(String(32), default="Held", index=True)  # Held | Released
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

@@ -1,4 +1,6 @@
 from datetime import datetime, timezone
+from decimal import Decimal
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 from infrastructure.database.models import (
     CompanyAccountingHold,
@@ -13,6 +15,10 @@ from infrastructure.database.models import (
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _to_decimal(val: Decimal | float | int | str) -> Decimal:
+    return Decimal(str(val)).quantize(Decimal("0.01"))
 
 
 def _record_history(
@@ -41,17 +47,18 @@ def create_cost_center(
     company_id: str,
     code: str,
     name: str,
-    allocated_budget: float,
+    allocated_budget: Decimal | float | int | str,
     currency: str = "USD",
 ) -> CompanyCostCenter:
-    if allocated_budget < 0:
+    budget = _to_decimal(allocated_budget)
+    if budget < Decimal("0.00"):
         raise ValueError("allocated_budget must be non-negative")
     cc = CompanyCostCenter(
         company_id=company_id,
         code=code,
         name=name,
-        allocated_budget=allocated_budget,
-        reserved_budget=0.0,
+        allocated_budget=budget,
+        reserved_budget=Decimal("0.00"),
         currency=currency,
         status="Active",
     )
@@ -60,28 +67,50 @@ def create_cost_center(
     return cc
 
 
+def verify_recruitment(db: Session, recruitment_request_id: str, unit_id: str) -> None:
+    rec_row = db.execute(
+        text(
+            "SELECT r.unit_id, a.kind FROM talent_requests r "
+            "JOIN talent_actions a ON a.request = r.id "
+            "WHERE r.id = :rid ORDER BY a.seq DESC LIMIT 1"
+        ),
+        {"rid": recruitment_request_id},
+    ).first()
+    if not rec_row or rec_row[0] != unit_id or rec_row[1] != "Recommend":
+        raise ValueError("Placement requires an approved Recommend recruitment request in the same unit")
+
+
 def request_placement(
     db: Session,
     *,
     company_id: str,
     unit_id: str,
     recruitment_request_id: str,
-    recruitment_status: str,
     candidate_employee_id: str,
     candidate_revision_id: str,
     cost_center_id: str,
     requested_by: str,
     start_at: datetime,
     end_at: datetime,
-    reserved_amount: float,
+    reserved_amount: Decimal | float | int | str,
     max_concurrent_assignments: int = 1,
 ) -> PlacementRequest:
-    if recruitment_status != "Recommend":
-        raise ValueError("Placement requires an approved Recommend recruitment status")
     if end_at <= start_at:
         raise ValueError("end_at must be after start_at")
-    if reserved_amount < 0:
+    if max_concurrent_assignments < 1:
+        raise ValueError("max_concurrent_assignments must be >= 1")
+    amount = _to_decimal(reserved_amount)
+    if amount < Decimal("0.00"):
         raise ValueError("reserved_amount must be non-negative")
+
+    # Verify actual B6.2 recruitment decision from DB (never trust client-supplied status)
+    verify_recruitment(db, recruitment_request_id, unit_id)
+
+    # Transaction-scoped employee advisory lock to prevent concurrent capacity races
+    db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:emp_id))"),
+        {"emp_id": candidate_employee_id},
+    )
 
     cc = (
         db.query(CompanyCostCenter)
@@ -95,8 +124,8 @@ def request_placement(
     )
     if not cc:
         raise ValueError("Active company cost center not found")
-    available_budget = cc.allocated_budget - cc.reserved_budget
-    if reserved_amount > available_budget:
+    available_budget = _to_decimal(cc.allocated_budget) - _to_decimal(cc.reserved_budget)
+    if amount > available_budget:
         raise ValueError("Insufficient company cost center budget")
 
     overlapping = (
@@ -123,18 +152,18 @@ def request_placement(
         requested_by=requested_by,
         start_at=start_at,
         end_at=end_at,
-        reserved_amount=reserved_amount,
+        reserved_amount=amount,
         status="PendingApproval",
     )
     db.add(req)
     db.flush()
 
-    cc.reserved_budget += reserved_amount
+    cc.reserved_budget = _to_decimal(cc.reserved_budget) + amount
     hold = CompanyAccountingHold(
         company_id=company_id,
         cost_center_id=cost_center_id,
         placement_request_id=req.id,
-        amount=reserved_amount,
+        amount=amount,
         status="Held",
     )
     window = EmployeeCapacityWindow(
@@ -155,7 +184,7 @@ def request_placement(
         event_type="placement.requested",
         details={
             "recruitment_request_id": recruitment_request_id,
-            "reserved_amount": reserved_amount,
+            "reserved_amount": str(amount),
         },
     )
     db.flush()
@@ -180,7 +209,8 @@ def _release_holds(db: Session, req: PlacementRequest) -> None:
             .first()
         )
         if cc:
-            cc.reserved_budget = max(0.0, cc.reserved_budget - hold.amount)
+            new_reserved = _to_decimal(cc.reserved_budget) - _to_decimal(hold.amount)
+            cc.reserved_budget = max(Decimal("0.00"), new_reserved)
         hold.status = "Released"
         hold.released_at = _utcnow()
 

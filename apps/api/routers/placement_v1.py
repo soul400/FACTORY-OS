@@ -1,12 +1,11 @@
 from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException
+from decimal import Decimal
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from core.placement import service as placement_service
 from infrastructure.database.models import (
-    CompanyCostCenter,
     EmployeeCapacityWindow,
-    PlacementAgreement,
     PlacementHistory,
     PlacementRequest,
 )
@@ -15,11 +14,18 @@ from infrastructure.database.session import get_db
 router = APIRouter(prefix="/api/v1/placement", tags=["placement"])
 
 
+def _require_actor(request: Request) -> str:
+    actor = getattr(request.state, "operator_id", None)
+    if not actor:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    return actor
+
+
 class CostCenterIn(BaseModel):
     company_id: str
     code: str
     name: str
-    allocated_budget: float
+    allocated_budget: Decimal
     currency: str = "USD"
 
 
@@ -27,45 +33,43 @@ class PlacementRequestIn(BaseModel):
     company_id: str
     unit_id: str
     recruitment_request_id: str
-    recruitment_status: str
     candidate_employee_id: str
     candidate_revision_id: str
     cost_center_id: str
-    requested_by: str
     start_at: datetime
     end_at: datetime
-    reserved_amount: float
+    reserved_amount: Decimal
     max_concurrent_assignments: int = 1
 
 
 class PlacementDecisionIn(BaseModel):
     company_id: str
-    reviewer_id: str
     decision: str
     reason: str = ""
 
 
 class PlacementActionIn(BaseModel):
     company_id: str
-    actor_id: str
     reason: str = ""
 
 
 @router.post("/cost-centers")
-def create_cost_center(payload: CostCenterIn, db: Session = Depends(get_db)):
+def create_cost_center(payload: CostCenterIn, request: Request, db: Session = Depends(get_db)):
+    _require_actor(request)
     try:
         cc = placement_service.create_cost_center(db, **payload.model_dump())
         db.commit()
-        return {"id": cc.id, "company_id": cc.company_id, "allocated_budget": cc.allocated_budget}
+        return {"id": cc.id, "company_id": cc.company_id, "allocated_budget": str(cc.allocated_budget)}
     except ValueError as exc:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/requests")
-def create_placement_request(payload: PlacementRequestIn, db: Session = Depends(get_db)):
+def create_placement_request(payload: PlacementRequestIn, request: Request, db: Session = Depends(get_db)):
+    actor = _require_actor(request)
     try:
-        req = placement_service.request_placement(db, **payload.model_dump())
+        req = placement_service.request_placement(db, requested_by=actor, **payload.model_dump())
         db.commit()
         return {"id": req.id, "status": req.status, "company_id": req.company_id}
     except ValueError as exc:
@@ -74,10 +78,11 @@ def create_placement_request(payload: PlacementRequestIn, db: Session = Depends(
 
 
 @router.post("/requests/{request_id}/authorize")
-def authorize_placement(request_id: str, payload: PlacementDecisionIn, db: Session = Depends(get_db)):
+def authorize_placement(request_id: str, payload: PlacementDecisionIn, request: Request, db: Session = Depends(get_db)):
+    actor = _require_actor(request)
     try:
         auth, agreement = placement_service.authorize_placement(
-            db, placement_request_id=request_id, **payload.model_dump()
+            db, placement_request_id=request_id, reviewer_id=actor, **payload.model_dump()
         )
         db.commit()
         return {
@@ -95,10 +100,11 @@ def authorize_placement(request_id: str, payload: PlacementDecisionIn, db: Sessi
 
 
 @router.post("/requests/{request_id}/cancel")
-def cancel_placement(request_id: str, payload: PlacementActionIn, db: Session = Depends(get_db)):
+def cancel_placement(request_id: str, payload: PlacementActionIn, request: Request, db: Session = Depends(get_db)):
+    actor = _require_actor(request)
     try:
         req = placement_service.cancel_placement(
-            db, placement_request_id=request_id, **payload.model_dump()
+            db, placement_request_id=request_id, actor_id=actor, **payload.model_dump()
         )
         db.commit()
         return {"id": req.id, "status": req.status}
@@ -108,10 +114,11 @@ def cancel_placement(request_id: str, payload: PlacementActionIn, db: Session = 
 
 
 @router.post("/requests/{request_id}/revoke")
-def revoke_placement(request_id: str, payload: PlacementActionIn, db: Session = Depends(get_db)):
+def revoke_placement(request_id: str, payload: PlacementActionIn, request: Request, db: Session = Depends(get_db)):
+    actor = _require_actor(request)
     try:
         ag = placement_service.revoke_placement(
-            db, placement_request_id=request_id, **payload.model_dump()
+            db, placement_request_id=request_id, actor_id=actor, **payload.model_dump()
         )
         db.commit()
         return {"agreement_id": ag.id, "status": ag.status}
@@ -121,14 +128,15 @@ def revoke_placement(request_id: str, payload: PlacementActionIn, db: Session = 
 
 
 @router.get("/requests")
-def list_placements(company_id: str, db: Session = Depends(get_db)):
+def list_placements(company_id: str, request: Request, db: Session = Depends(get_db)):
+    _require_actor(request)
     rows = db.query(PlacementRequest).filter(PlacementRequest.company_id == company_id).all()
     return [
         {
             "id": r.id,
             "candidate_employee_id": r.candidate_employee_id,
             "status": r.status,
-            "reserved_amount": r.reserved_amount,
+            "reserved_amount": str(r.reserved_amount),
             "start_at": r.start_at.isoformat(),
             "end_at": r.end_at.isoformat(),
         }
@@ -137,7 +145,8 @@ def list_placements(company_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/availability/{employee_id}")
-def get_availability(employee_id: str, db: Session = Depends(get_db)):
+def get_availability(employee_id: str, request: Request, db: Session = Depends(get_db)):
+    _require_actor(request)
     windows = (
         db.query(EmployeeCapacityWindow)
         .filter(
@@ -158,7 +167,8 @@ def get_availability(employee_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/history/{request_id}")
-def get_history(request_id: str, company_id: str, db: Session = Depends(get_db)):
+def get_history(request_id: str, company_id: str, request: Request, db: Session = Depends(get_db)):
+    _require_actor(request)
     rows = (
         db.query(PlacementHistory)
         .filter(
