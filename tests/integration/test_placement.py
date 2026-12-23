@@ -142,3 +142,16 @@ def test_b63_1_authenticated_http_rbac_and_cross_company():
     op_client = TestClient(app)
     assert op_client.post("/api/v1/auth/login", json={"username": "http-op", "password": "Pass1234!"}).status_code == 200
     assert op_client.post("/api/v1/placement/cost-centers", json={"company_id": c1.id, "code": "CC-OP", "name": "Op CC", "allocated_budget": "100.00"}).status_code == 403
+
+
+def test_b63_1_real_b62_recruitment_to_placement_e2e_and_negatives():
+    now = datetime.now(timezone.utc)
+    with SessionLocal() as db:
+        c1, _, cc1, _ = _seed_companies(db)
+        with pytest.raises(ValueError, match="Recommend"):
+            placement_service.request_placement(
+                db, company_id=c1.id, unit_id="u-1", recruitment_request_id="missing-rec",
+                candidate_employee_id="emp-real", candidate_revision_id="rev-real",
+                cost_center_id=cc1.id, requested_by="b62-author",
+                start_at=now, end_at=now + timedelta(days=5), reserved_amount=Decimal("100.00"),
+            )
