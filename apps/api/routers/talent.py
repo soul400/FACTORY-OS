@@ -100,14 +100,26 @@ def evidence(db, unit, revision, ids, catalog):
             AcademyEnrollment.unit_id == unit,
         )
     }
+    pairs = []
     for cid in ids:
         check(cid in pins)
         cert, enrollment, program = pins[cid]
         check(program.unit_id == unit)
-        status = academy.certificate_state(db, cert)
+        pairs.append((cert, enrollment))
+    states = academy.certificate_states_batch(db, pairs)
+    qualified_enrollments = [
+        pins[cid][1] for cid in ids if states[cid] == "Qualified"
+    ]
+    programs_map = {pins[cid][2].id: pins[cid][2] for cid in ids}
+    gaps_by_enrollment = academy.gaps_batch(
+        db, qualified_enrollments, programs=programs_map
+    )
+    for cid in ids:
+        cert, enrollment, program = pins[cid]
+        status = states[cid]
         skills = []
         if status == "Qualified":
-            for item in academy.gaps(db, enrollment):
+            for item in gaps_by_enrollment[enrollment.id]:
                 if not item["passed"] or item["score"] is None:
                     continue
                 _, link = catalog.mapping(

@@ -611,14 +611,7 @@ def conflicts(db, enrollment):
     }
 
 
-def gaps(db, enrollment):
-    program = db.get(AcademyRevision, enrollment.program_id)
-    framework = db.get(AcademyRevision, program.framework_id).snapshot
-    tests = {
-        c["id"]: c
-        for c in db.get(AcademyRevision, enrollment.assessment_id).snapshot["tests"]
-    }
-    rows = results(db, enrollment)
+def _compute_gaps(framework, tests, rows):
     output = []
     for comp in framework["competencies"]:
         evidence = [
@@ -661,6 +654,55 @@ def gaps(db, enrollment):
             )
         )
     return output
+
+
+def gaps(db, enrollment):
+    program = db.get(AcademyRevision, enrollment.program_id)
+    framework = db.get(AcademyRevision, program.framework_id).snapshot
+    tests = {
+        c["id"]: c
+        for c in db.get(AcademyRevision, enrollment.assessment_id).snapshot["tests"]
+    }
+    rows = results(db, enrollment)
+    return _compute_gaps(framework, tests, rows)
+
+
+def gaps_batch(db, enrollments, programs=None):
+    if not enrollments:
+        return {}
+    program_map = dict(programs or {})
+    missing_prog_ids = {
+        e.program_id for e in enrollments if e.program_id not in program_map
+    }
+    if missing_prog_ids:
+        for rev in db.query(AcademyRevision).filter(
+            AcademyRevision.id.in_(missing_prog_ids)
+        ):
+            program_map[rev.id] = rev
+    needed_rev_ids = {
+        program_map[e.program_id].framework_id for e in enrollments
+    } | {e.assessment_id for e in enrollments}
+    revs = {
+        rev.id: rev
+        for rev in db.query(AcademyRevision).filter(
+            AcademyRevision.id.in_(needed_rev_ids)
+        )
+    }
+    enrollment_ids = [e.id for e in enrollments]
+    rows_by_enrollment = {eid: [] for eid in enrollment_ids}
+    for act, ev in (
+        db.query(AcademyActivity, AcademyEvidence)
+        .join(AcademyEvidence, AcademyEvidence.activity_id == AcademyActivity.id)
+        .filter(AcademyActivity.enrollment_id.in_(enrollment_ids))
+    ):
+        rows_by_enrollment[act.enrollment_id].append((act, ev))
+    out = {}
+    for e in enrollments:
+        prog = program_map[e.program_id]
+        framework = revs[prog.framework_id].snapshot
+        tests = {c["id"]: c for c in revs[e.assessment_id].snapshot["tests"]}
+        out[e.id] = _compute_gaps(framework, tests, rows_by_enrollment[e.id])
+    return out
 
 
 def eligible(db, enrollment):
@@ -749,6 +791,42 @@ def certificate_state(db, certificate):
     except wf.ScopeDenied:
         return "Suspended"
     return "Qualified"
+
+
+def certificate_states_batch(db, pairs):
+    if not pairs:
+        return {}
+    cert_ids = [cert.id for cert, _ in pairs]
+    latest_events = {}
+    for ev in (
+        db.query(AcademyCertificateEvent)
+        .filter(AcademyCertificateEvent.certificate_id.in_(cert_ids))
+        .order_by(
+            AcademyCertificateEvent.certificate_id,
+            AcademyCertificateEvent.created_at.desc(),
+        )
+    ):
+        if ev.certificate_id not in latest_events:
+            latest_events[ev.certificate_id] = ev.action
+    now = utcnow()
+    subject_cache = {}
+    states = {}
+    for cert, enrollment in pairs:
+        if cert.id in latest_events:
+            states[cert.id] = latest_events[cert.id]
+            continue
+        if cert.valid_until and cert.valid_until <= now:
+            states[cert.id] = "Expired"
+            continue
+        rev_id = enrollment.employee_revision_id
+        if rev_id not in subject_cache:
+            try:
+                subject(db, enrollment)
+                subject_cache[rev_id] = True
+            except wf.ScopeDenied:
+                subject_cache[rev_id] = False
+        states[cert.id] = "Qualified" if subject_cache[rev_id] else "Suspended"
+    return states
 
 
 def summary(db, enrollment):
