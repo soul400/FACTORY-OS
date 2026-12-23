@@ -121,3 +121,24 @@ def test_b63_1_placement_approval_draft_preservation_and_revocation():
         assert win.status == "Released"
         hist = db.query(PlacementHistory).filter_by(placement_request_id=req.id).all()
         assert [h.event_type for h in hist] == ["placement.approved", "placement.revoked"]
+
+
+def test_b63_1_authenticated_http_rbac_and_cross_company():
+    from core.auth.service import hash_password
+    with SessionLocal() as db:
+        c1, c2, _, _ = _seed_companies(db)
+        for uid, comp_role in [("http-mgr", "manager"), ("http-op", "operator")]:
+            db.add(User(id=uid, username=uid, display_name=uid, password_hash=hash_password("Pass1234!"), role="owner", is_active=True))
+            db.flush()
+            db.add(CompanyMembership(user_id=uid, company_id=c1.id, role=comp_role))
+        db.commit()
+
+    mgr_client = TestClient(app)
+    assert mgr_client.post("/api/v1/auth/login", json={"username": "http-mgr", "password": "Pass1234!"}).status_code == 200
+    assert mgr_client.get("/api/v1/auth/me").status_code == 200
+    assert mgr_client.get("/api/v1/placement/requests", params={"company_id": c1.id}).status_code == 200
+    assert mgr_client.get("/api/v1/placement/requests", params={"company_id": c2.id}).status_code == 403
+
+    op_client = TestClient(app)
+    assert op_client.post("/api/v1/auth/login", json={"username": "http-op", "password": "Pass1234!"}).status_code == 200
+    assert op_client.post("/api/v1/placement/cost-centers", json={"company_id": c1.id, "code": "CC-OP", "name": "Op CC", "allocated_budget": "100.00"}).status_code == 403
