@@ -453,7 +453,9 @@ def revoke_placement(
             .with_for_update()
             .first()
         )
-        if assignment and assignment.ended_at is None:
+        if not assignment or assignment.placement_agreement_id != agreement.id:
+            raise ValueError("Linked CompanyAssignment not found or mismatched")
+        if assignment.ended_at is None:
             assignment.ended_at = now
     req.status = "Revoked"
     _release_holds(db, req)
