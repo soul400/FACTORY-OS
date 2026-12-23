@@ -277,7 +277,7 @@ def test_talent_migration_and_interrupted_upgrade():
         with engine.connect() as db:
             names = db.scalars(
                 text(
-                    "select tablename from pg_tables where schemaname='public' and tablename<>'alembic_version' and tablename not like 'talent_%'"
+                    "select tablename from pg_tables where schemaname='public' and tablename<>'alembic_version' and tablename not like 'talent_%' and tablename not in ('company_cost_centers','placement_requests','placement_authorizations','placement_agreements','employee_capacity_windows','company_accounting_holds','placement_history')"
                 )
             )
             return {

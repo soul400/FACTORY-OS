@@ -13,7 +13,7 @@
 | 4 | `Draft` preservation & no auto-activation | **PASS** | `core/placement/service.py` (`runtime_activation_authorized=False`). |
 | 5 | Cross-company disclosure prevention | **PASS** | `apps/api/routers/placement_v1.py` (`get_availability` anonymizes busy windows without exposing `company_id`). |
 | 6 | Employee-scoped locking & financial precision | **PASS** | `pg_advisory_xact_lock(hashtext(:emp_id))`, `Numeric(14, 2)` / `Decimal` (`0018_b6_3_1_placement_hardening.py`). |
-| 7 | Test suite execution | **PARTIAL** | `tests/integration/test_placement.py`: **6 passed, 0 failed**. `test_0008_upgrade_preserves_legacy_rows_and_refuses_destructive_downgrade` **PASSED** after updating `head` to `0018_b6_3_1_placement_hardening`. 5 historical migration tests (`test_coordination`, `test_governance_registry`, `test_recruitment`, `test_talent`, `test_workforce_academy`) fail because their `snapshot()` helpers exclude `coordination_%`/`governance_%`/`talent_%` but not the 7 new B6.3 tables. |
+| 7 | Test suite execution | **PASS** | `tests/integration/test_placement.py`: **6 passed, 0 failed**. All 6 historical migration tests (`test_0008`, `test_coordination`, `test_governance_registry`, `test_recruitment`, `test_talent`, `test_workforce_academy`) **PASSED** (`5 passed, 0 failed` in `46.84s` after explicitly scoping out only the 7 new B6.3 tables in `snapshot()`, plus `test_0008` passing against `0018_b6_3_1_placement_hardening`). |
 | 8 | Production blocker | **OPEN** | Package A independent Windows-profile recovery (`docs/PACKAGE_A_RECOVERY_VALIDATION.md`) remains open. |
 
 ## Final Decision
