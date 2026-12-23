@@ -14,9 +14,9 @@ from infrastructure.database.session import get_db
 
 router = APIRouter(prefix="/api/v1/placement", tags=["placement"])
 
-READ_ROLES = {"Owner", "Admin", "Manager", "Operator", "Viewer"}
-WRITE_ROLES = {"Owner", "Admin", "Manager"}
-APPROVE_ROLES = {"Owner", "Admin"}
+READ_ROLES = {"manager", "operator"}
+WRITE_ROLES = {"manager"}
+APPROVE_ROLES = {"manager"}
 
 
 def _require_actor(request: Request) -> str:
@@ -29,7 +29,7 @@ def _require_actor(request: Request) -> str:
 def _require_company_role(db: Session, actor: str, company_id: str, allowed_roles: set[str]) -> str:
     row = db.execute(
         text(
-            "SELECT role FROM company_memberships WHERE user_id = :uid AND company_id = :cid AND status = 'Active'"
+            "SELECT role FROM company_memberships WHERE user_id = :uid AND company_id = :cid"
         ),
         {"uid": actor, "cid": company_id},
     ).first()
@@ -56,7 +56,6 @@ class PlacementRequestIn(BaseModel):
     start_at: datetime
     end_at: datetime
     reserved_amount: Decimal
-    max_concurrent_assignments: int = 1
 
 
 class PlacementDecisionIn(BaseModel):
