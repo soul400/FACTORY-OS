@@ -155,3 +155,81 @@ def test_b63_1_real_b62_recruitment_to_placement_e2e_and_negatives():
                 cost_center_id=cc1.id, requested_by="b62-author",
                 start_at=now, end_at=now + timedelta(days=5), reserved_amount=Decimal("100.00"),
             )
+
+
+from test_governance_registry import isolated_clients  # noqa: F401
+
+
+def test_b63_1_positive_real_b62_to_placement_e2e(isolated_clients):
+    from test_workforce_foundry import client as b3_client
+    from test_recruitment import act, prepared, complete, client as rec_client
+    from core.auth.service import bootstrap
+
+    with SessionLocal() as db:
+        bootstrap(db, "gov-owner", "GovPass123!")
+        db.commit()
+    assert rec_client.post("/api/v1/auth/login", json={"username": "gov-owner", "password": "GovPass123!"}).status_code == 200
+    assert b3_client.post("/api/v1/auth/login", json={"username": "gov-owner", "password": "GovPass123!"}).status_code == 200
+
+    env, url = prepared(qualified=True)
+    complete(env, url)
+    assert act(url, "Recommend", 5, env["reviewer"]).status_code == 200
+    rec_id = url.rsplit("/", 1)[-1]
+    now = datetime.now(timezone.utc)
+
+    with SessionLocal() as db:
+        tr_row = db.execute(
+            text("SELECT company_id, unit_id FROM talent_requests WHERE id = :rid"),
+            {"rid": rec_id},
+        ).one()
+        tm_row = db.execute(
+            text(
+                "SELECT m.employee, tp.revision_id FROM talent_matches m "
+                "JOIN talent_profiles tp ON tp.id = m.profile "
+                "WHERE m.request_id = :rid AND (m.result->>'eligible')::boolean = true LIMIT 1"
+            ),
+            {"rid": rec_id},
+        ).one()
+        comp_id, unit_id = tr_row[0], tr_row[1]
+        emp_id, rev_id = tm_row[0], tm_row[1]
+
+        cc = placement_service.create_cost_center(
+            db, company_id=comp_id, code="CC-E2E", name="E2E Ops", allocated_budget=Decimal("1000.00")
+        )
+        req = placement_service.request_placement(
+            db,
+            company_id=comp_id,
+            unit_id=unit_id,
+            recruitment_request_id=rec_id,
+            candidate_employee_id=emp_id,
+            candidate_revision_id=rev_id,
+            cost_center_id=cc.id,
+            requested_by="e2e-requester",
+            start_at=now,
+            end_at=now + timedelta(days=14),
+            reserved_amount=Decimal("350.00"),
+        )
+        assert req.status == "PendingApproval"
+        assert cc.reserved_budget == Decimal("350.00")
+        hold = db.query(CompanyAccountingHold).filter_by(placement_request_id=req.id).one()
+        assert hold.status == "Held"
+        win = db.query(EmployeeCapacityWindow).filter_by(placement_request_id=req.id).one()
+        assert win.status == "Reserved"
+
+        auth, agreement = placement_service.authorize_placement(
+            db, placement_request_id=req.id, company_id=comp_id, reviewer_id="e2e-reviewer", decision="Approved", reason="E2E approved"
+        )
+        assert auth.decision == "Approved"
+        assert agreement is not None
+        assert agreement.status == "Active"
+        assert agreement.runtime_activation_authorized is False
+
+        ag = placement_service.revoke_placement(
+            db, placement_request_id=req.id, company_id=comp_id, actor_id="e2e-reviewer", reason="E2E revoked"
+        )
+        assert ag.status == "Revoked"
+        assert cc.reserved_budget == Decimal("0.00")
+        assert hold.status == "Released"
+        assert win.status == "Released"
+        hist = db.query(PlacementHistory).filter_by(placement_request_id=req.id).all()
+        assert [h.event_type for h in hist] == ["placement.requested", "placement.approved", "placement.revoked"]

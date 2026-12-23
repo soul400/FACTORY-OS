@@ -101,7 +101,7 @@ def verify_recruitment(
                 "SELECT m.profile FROM talent_matches m "
                 "JOIN talent_profiles tp ON tp.id = m.profile "
                 "WHERE m.run = :run AND m.employee = :emp AND (m.result->>'eligible')::boolean = true "
-                "AND (:rev_id IS NULL OR tp.employee_revision_id = :rev_id)"
+                "AND (CAST(:rev_id AS varchar) IS NULL OR tp.revision_id = CAST(:rev_id AS varchar))"
             ),
             {"run": rec_row[4], "emp": candidate_employee_id, "rev_id": candidate_revision_id},
         ).first()
