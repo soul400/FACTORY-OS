@@ -22,7 +22,9 @@
 
 ## 2. Test Results
 - **Full Placement Suite (`pytest tests/integration/test_placement.py -q`):** **6 passed, 0 failed, 0 skipped, 3 warnings in 9.91s**.
-- **Not Executed in This Turn:** Full 199-test unified suite and frontend `tsc`/`next build` were not re-run after `0020_b6_4_1_agreement_hardening`.
+- **Full Unified Pytest Suite (`pytest -q`):** **195 passed, 4 failed, 0 skipped, 29 warnings in 633.39s (0:10:33)**.
+  - **4 Known Migration Snapshot Failures:** `test_0009_upgrade_preserves_managed_assignment_task_and_memory` (new `company_assignments.placement_agreement_id` column), `test_0008_upgrade_preserves_legacy_rows_and_refuses_destructive_downgrade` (expects `0018` instead of `0020`), `test_0016_rollback_and_history`, and `test_talent_migration_and_interrupted_upgrade`.
+- **Frontend (`apps/web`):** `npx tsc --noEmit` and `npm run build` **PASSED** (19 static routes built in 45s).
 - **Production Blocker:** Package A independent Windows-profile recovery (`docs/PACKAGE_A_RECOVERY_VALIDATION.md`) remains **OPEN**.
 
 ## 3. Acceptance Recommendation
