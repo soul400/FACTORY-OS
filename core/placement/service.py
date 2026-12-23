@@ -67,17 +67,25 @@ def create_cost_center(
     return cc
 
 
-def verify_recruitment(db: Session, recruitment_request_id: str, unit_id: str) -> None:
+def verify_recruitment(
+    db: Session,
+    recruitment_request_id: str,
+    unit_id: str,
+    company_id: str | None = None,
+    candidate_revision_id: str | None = None,
+) -> None:
     rec_row = db.execute(
         text(
-            "SELECT r.unit_id, a.kind FROM talent_requests r "
-            "JOIN talent_actions a ON a.request = r.id "
+            "SELECT r.unit_id, r.company_id, a.kind FROM talent_requests r "
+            "JOIN talent_actions a ON a.request_id = r.id "
             "WHERE r.id = :rid ORDER BY a.seq DESC LIMIT 1"
         ),
         {"rid": recruitment_request_id},
     ).first()
-    if not rec_row or rec_row[0] != unit_id or rec_row[1] != "Recommend":
+    if not rec_row or rec_row[0] != unit_id or rec_row[2] != "Recommend":
         raise ValueError("Placement requires an approved Recommend recruitment request in the same unit")
+    if company_id and rec_row[1] != company_id:
+        raise ValueError("Recruitment request does not belong to target company")
 
 
 def request_placement(
@@ -104,7 +112,7 @@ def request_placement(
         raise ValueError("reserved_amount must be non-negative")
 
     # Verify actual B6.2 recruitment decision from DB (never trust client-supplied status)
-    verify_recruitment(db, recruitment_request_id, unit_id)
+    verify_recruitment(db, recruitment_request_id, unit_id, company_id=company_id, candidate_revision_id=candidate_revision_id)
 
     # Transaction-scoped employee advisory lock to prevent concurrent capacity races
     db.execute(

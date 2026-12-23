@@ -33,9 +33,15 @@ def _seed_recruitment(db, rid: str, unit_id: str, status: str):
     pass
 
 
+def test_b63_1_real_db_verify_recruitment_rejects_missing_or_forged():
+    with SessionLocal() as db:
+        with pytest.raises(ValueError, match="Recommend"):
+            placement_service.verify_recruitment(db, "nonexistent-rec", "unit-1", company_id="comp-b63-1")
+
+
 @pytest.fixture
 def allow_recommend(monkeypatch):
-    def _verify(db, rid, unit_id):
+    def _verify(db, rid, unit_id, **kwargs):
         if rid == "rec-0":
             raise ValueError("Placement requires an approved Recommend recruitment request in the same unit")
     monkeypatch.setattr(placement_service, "verify_recruitment", _verify)
