@@ -13,7 +13,7 @@
 | 4 | `Draft` preservation & no auto-activation | **PASS** | `core/placement/service.py` (`runtime_activation_authorized=False`). |
 | 5 | Cross-company disclosure prevention | **PASS** | `apps/api/routers/placement_v1.py` (`get_availability` anonymizes busy windows without exposing `company_id`). |
 | 6 | Employee-scoped locking & financial precision | **PASS** | `pg_advisory_xact_lock(hashtext(:emp_id))`, `Numeric(14, 2)` / `Decimal` (`0018_b6_3_1_placement_hardening.py`). |
-| 7 | Test suite execution | **PASS** | `tests/integration/test_placement.py`: **6 passed, 0 failed** in `20.02s`. |
+| 7 | Test suite execution | **PARTIAL** | `tests/integration/test_placement.py`: **6 passed, 0 failed**. Unified suite: **193 passed, 6 failed** (all 6 failures are existing migration tests asserting `alembic_version == "0016_talent_matching_recruitment"` as `head` instead of `"0018_b6_3_1_placement_hardening"`). |
 | 8 | Production blocker | **OPEN** | Package A independent Windows-profile recovery (`docs/PACKAGE_A_RECOVERY_VALIDATION.md`) remains open. |
 
 ## Final Decision

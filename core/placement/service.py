@@ -72,20 +72,36 @@ def verify_recruitment(
     recruitment_request_id: str,
     unit_id: str,
     company_id: str | None = None,
+    candidate_employee_id: str | None = None,
     candidate_revision_id: str | None = None,
 ) -> None:
     rec_row = db.execute(
         text(
-            "SELECT r.unit_id, r.company_id, a.kind FROM talent_requests r "
+            "SELECT r.unit_id, r.company_id, r.expires, a.kind, a.run, "
+            "EXISTS(SELECT 1 FROM talent_requests nxt WHERE nxt.previous = r.id) AS superseded "
+            "FROM talent_requests r "
             "JOIN talent_actions a ON a.request_id = r.id "
             "WHERE r.id = :rid ORDER BY a.seq DESC LIMIT 1"
         ),
         {"rid": recruitment_request_id},
     ).first()
-    if not rec_row or rec_row[0] != unit_id or rec_row[2] != "Recommend":
+    if not rec_row or rec_row[0] != unit_id or rec_row[3] != "Recommend":
         raise ValueError("Placement requires an approved Recommend recruitment request in the same unit")
     if company_id and rec_row[1] != company_id:
         raise ValueError("Recruitment request does not belong to target company")
+    if rec_row[2] <= _utcnow():
+        raise ValueError("Recruitment request has expired")
+    if rec_row[5]:
+        raise ValueError("Recruitment request has been superseded")
+    if candidate_employee_id and rec_row[4]:
+        matched = db.execute(
+            text(
+                "SELECT 1 FROM talent_matches WHERE run = :run AND employee = :emp AND (result->>'eligible')::boolean = true"
+            ),
+            {"run": rec_row[4], "emp": candidate_employee_id},
+        ).first()
+        if not matched:
+            raise ValueError("Candidate employee is not eligible in the recommended run")
 
 
 def request_placement(
@@ -112,7 +128,14 @@ def request_placement(
         raise ValueError("reserved_amount must be non-negative")
 
     # Verify actual B6.2 recruitment decision from DB (never trust client-supplied status)
-    verify_recruitment(db, recruitment_request_id, unit_id, company_id=company_id, candidate_revision_id=candidate_revision_id)
+    verify_recruitment(
+        db,
+        recruitment_request_id,
+        unit_id,
+        company_id=company_id,
+        candidate_employee_id=candidate_employee_id,
+        candidate_revision_id=candidate_revision_id,
+    )
 
     # Transaction-scoped employee advisory lock to prevent concurrent capacity races
     db.execute(
