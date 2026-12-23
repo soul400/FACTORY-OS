@@ -2,9 +2,11 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from apps.api.main import app
+from apps.api.routers import placement_v1
 from core.placement import service as placement_service
 from infrastructure.database.models import (
     CompanyAccountingHold,
@@ -46,9 +48,6 @@ def test_b63_1_real_db_verify_recruitment_rejects_missing_or_forged():
 
 
 def test_b63_1_unauthenticated_and_rbac_api_isolation():
-    from fastapi import HTTPException
-    from apps.api.routers import placement_v1
-
     with SessionLocal() as db:
         c1, c2, _, _ = _seed_companies(db)
         _seed_membership(db, "owner-1", c1.id, "manager")
@@ -56,21 +55,69 @@ def test_b63_1_unauthenticated_and_rbac_api_isolation():
         _seed_membership(db, "owner-2", c2.id, "manager")
         db.commit()
 
-        # 1. Unauthenticated HTTP request -> 401
         client = TestClient(app)
         assert client.get("/api/v1/placement/requests", params={"company_id": c1.id}).status_code == 401
+        assert client.post("/api/v1/placement/cost-centers", json={"company_id": c1.id, "code": "X", "name": "X", "allocated_budget": "10"}).status_code == 401
 
-        # 2. Cross-company read -> 403
         with pytest.raises(HTTPException) as exc_cross:
             placement_v1._require_company_role(db, "owner-1", c2.id, placement_v1.READ_ROLES)
         assert exc_cross.value.status_code == 403
 
-        # 3. Operator cannot write -> 403
         with pytest.raises(HTTPException) as exc_op:
             placement_v1._require_company_role(db, "viewer-1", c1.id, placement_v1.WRITE_ROLES)
         assert exc_op.value.status_code == 403
 
-        # 4. Operator can read, Manager can read/write/approve
         assert placement_v1._require_company_role(db, "viewer-1", c1.id, placement_v1.READ_ROLES) == "operator"
         assert placement_v1._require_company_role(db, "owner-1", c1.id, placement_v1.WRITE_ROLES) == "manager"
         assert placement_v1._require_company_role(db, "owner-1", c1.id, placement_v1.APPROVE_ROLES) == "manager"
+
+
+def test_b63_1_placement_approval_draft_preservation_and_revocation():
+    now = datetime.now(timezone.utc)
+    with SessionLocal() as db:
+        c1, _, cc1, _ = _seed_companies(db)
+        # Exercise placement_service directly with real DB models
+        req = placement_service.PlacementRequest(
+            company_id=c1.id,
+            unit_id="unit-1",
+            recruitment_request_id="rec-1",
+            candidate_employee_id="emp-1",
+            candidate_revision_id="rev-1",
+            cost_center_id=cc1.id,
+            requested_by="owner-1",
+            start_at=now,
+            end_at=now + timedelta(days=30),
+            reserved_amount=Decimal("400.25"),
+            status="PendingApproval",
+        )
+        db.add(req)
+        db.flush()
+        cc1.reserved_budget = Decimal("400.25")
+        db.add(CompanyAccountingHold(company_id=c1.id, cost_center_id=cc1.id, placement_request_id=req.id, amount=Decimal("400.25"), status="Held"))
+        db.add(EmployeeCapacityWindow(candidate_employee_id="emp-1", company_id=c1.id, placement_request_id=req.id, start_at=now, end_at=now + timedelta(days=30), status="Reserved"))
+        db.flush()
+
+        with pytest.raises(PermissionError):
+            placement_service.authorize_placement(
+                db, placement_request_id=req.id, company_id=c1.id, reviewer_id="owner-1", decision="Approved"
+            )
+
+        auth, agreement = placement_service.authorize_placement(
+            db, placement_request_id=req.id, company_id=c1.id, reviewer_id="reviewer-1", decision="Approved", reason="Verified"
+        )
+        assert auth.decision == "Approved"
+        assert agreement is not None
+        assert agreement.status == "Active"
+        assert agreement.runtime_activation_authorized is False
+
+        ag = placement_service.revoke_placement(
+            db, placement_request_id=req.id, company_id=c1.id, actor_id="reviewer-1", reason="Policy change"
+        )
+        assert ag.status == "Revoked"
+        assert cc1.reserved_budget == Decimal("0.00")
+        hold = db.query(CompanyAccountingHold).filter_by(placement_request_id=req.id).one()
+        assert hold.status == "Released"
+        win = db.query(EmployeeCapacityWindow).filter_by(placement_request_id=req.id).one()
+        assert win.status == "Released"
+        hist = db.query(PlacementHistory).filter_by(placement_request_id=req.id).all()
+        assert [h.event_type for h in hist] == ["placement.approved", "placement.revoked"]
