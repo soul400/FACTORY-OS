@@ -282,7 +282,13 @@ def test_talent_migration_and_interrupted_upgrade():
             )
             return {
                 n: sorted(
-                    db.scalars(text('select row_to_json(r)::text from "' + n + '" r'))
+                    db.scalars(
+                        text(
+                            "select (to_jsonb(r) - 'placement_agreement_id')::text from \"company_assignments\" r"
+                            if n == "company_assignments"
+                            else 'select row_to_json(r)::text from "' + n + '" r'
+                        )
+                    )
                 )
                 for n in names
             }

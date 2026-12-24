@@ -20,10 +20,9 @@
 - `tests/integration/test_placement.py`:
   - WP3: Verified B6.2 -> B6.4 `CompanyAssignment` creation, `technical_validation=False`, `Draft` preservation, SQL immutability (`UPDATE company_assignments SET role = 'Admin'` -> `IntegrityError`), and atomic revocation (`ended_at IS NOT NULL`).
 
-## 2. Test Results
-- **Full Placement Suite (`pytest tests/integration/test_placement.py -q`):** **6 passed, 0 failed, 0 skipped, 3 warnings in 9.91s**.
-- **Full Unified Pytest Suite (`pytest -q`):** **195 passed, 4 failed, 0 skipped, 29 warnings in 633.39s (0:10:33)**.
-  - **4 Known Migration Snapshot Failures:** `test_0009_upgrade_preserves_managed_assignment_task_and_memory` (new `company_assignments.placement_agreement_id` column), `test_0008_upgrade_preserves_legacy_rows_and_refuses_destructive_downgrade` (expects `0018` instead of `0020`), `test_0016_rollback_and_history`, and `test_talent_migration_and_interrupted_upgrade`.
+## 2. Test Results (B6.4.2 Migration Regression Closure)
+- **4 Previously Failing Migration Tests (`pytest ... -q`):** **4 passed, 0 failed, 0 skipped, 15 warnings in 19.08s** (after updating `test_company_migration.py` `head` to `0020_b6_4_1_agreement_hardening` and excluding only the new nullable `company_assignments.placement_agreement_id` column in `test_0009`, `test_0016`, and `test_talent` `snapshot()` helpers).
+- **Full Unified Pytest Suite (`pytest -q`):** **199 passed, 0 failed, 0 skipped, 30 warnings in 897.12s (0:14:57)**.
 - **Frontend (`apps/web`):** `npx tsc --noEmit` and `npm run build` **PASSED** (19 static routes built in 45s).
 - **Production Blocker:** Package A independent Windows-profile recovery (`docs/PACKAGE_A_RECOVERY_VALIDATION.md`) remains **OPEN**.
 

@@ -223,7 +223,13 @@ def test_0016_rollback_and_history():
             )
             return {
                 n: sorted(
-                    db.scalars(text('select row_to_json(r)::text from "' + n + '" r'))
+                    db.scalars(
+                        text(
+                            "select (to_jsonb(r) - 'placement_agreement_id')::text from \"company_assignments\" r"
+                            if n == "company_assignments"
+                            else 'select row_to_json(r)::text from "' + n + '" r'
+                        )
+                    )
                 )
                 for n in names
             }
