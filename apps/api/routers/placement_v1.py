@@ -212,3 +212,85 @@ def get_history(request_id: str, company_id: str, request: Request, db: Session 
         }
         for h in rows
     ]
+
+
+class LifecycleApprovalIn(BaseModel):
+    company_id: str
+    requested_by: str
+    reason: str = ""
+
+
+@router.post("/agreements/{agreement_id}/activate")
+def activate_agreement(agreement_id: str, payload: LifecycleApprovalIn, request: Request, db: Session = Depends(get_db)):
+    actor = _require_actor(request)
+    _require_company_role(db, actor, payload.company_id, APPROVE_ROLES)
+    try:
+        from core.placement import lifecycle
+        ag = lifecycle.activate_placement(
+            db,
+            placement_agreement_id=agreement_id,
+            company_id=payload.company_id,
+            requested_by=payload.requested_by,
+            approved_by=actor,
+            reason=payload.reason,
+        )
+        db.commit()
+        return {"id": ag.id, "status": ag.status, "runtime_activation_authorized": ag.runtime_activation_authorized}
+    except PermissionError as exc:
+        db.rollback()
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/agreements/{agreement_id}/suspend")
+def suspend_agreement(agreement_id: str, payload: PlacementActionIn, request: Request, db: Session = Depends(get_db)):
+    actor = _require_actor(request)
+    _require_company_role(db, actor, payload.company_id, WRITE_ROLES)
+    try:
+        from core.placement import lifecycle
+        ag = lifecycle.suspend_placement(db, placement_agreement_id=agreement_id, company_id=payload.company_id, actor_id=actor, reason=payload.reason)
+        db.commit()
+        return {"id": ag.id, "status": ag.status, "runtime_activation_authorized": ag.runtime_activation_authorized}
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/agreements/{agreement_id}/reactivate")
+def reactivate_agreement(agreement_id: str, payload: LifecycleApprovalIn, request: Request, db: Session = Depends(get_db)):
+    actor = _require_actor(request)
+    _require_company_role(db, actor, payload.company_id, APPROVE_ROLES)
+    try:
+        from core.placement import lifecycle
+        ag = lifecycle.reactivate_placement(
+            db,
+            placement_agreement_id=agreement_id,
+            company_id=payload.company_id,
+            requested_by=payload.requested_by,
+            approved_by=actor,
+            reason=payload.reason,
+        )
+        db.commit()
+        return {"id": ag.id, "status": ag.status, "runtime_activation_authorized": ag.runtime_activation_authorized}
+    except PermissionError as exc:
+        db.rollback()
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/agreements/{agreement_id}/complete")
+def complete_agreement(agreement_id: str, payload: PlacementActionIn, request: Request, db: Session = Depends(get_db)):
+    actor = _require_actor(request)
+    _require_company_role(db, actor, payload.company_id, WRITE_ROLES)
+    try:
+        from core.placement import lifecycle
+        ag = lifecycle.complete_placement(db, placement_agreement_id=agreement_id, company_id=payload.company_id, actor_id=actor, reason=payload.reason)
+        db.commit()
+        return {"id": ag.id, "status": ag.status, "runtime_activation_authorized": ag.runtime_activation_authorized}
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
