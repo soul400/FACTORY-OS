@@ -26,5 +26,11 @@
 - **Frontend (`apps/web`):** `npx tsc --noEmit` and `npm run build` **PASSED** (19 static routes built in 45s).
 - **Production Blocker:** Package A independent Windows-profile recovery (`docs/PACKAGE_A_RECOVERY_VALIDATION.md`) remains **OPEN**.
 
+## 3. Final Data Integrity SQL Verification (Isolated PostgreSQL 18.3)
+- `SELECT count(*) AS total_assignments, count(placement_agreement_id) AS linked_assignments, count(*) FILTER (WHERE placement_agreement_id IS NULL) AS legacy_null_assignments FROM company_assignments;` -> `0 | 0 | 0` (clean post-test state).
+- `SELECT count(*) AS mismatched_or_orphaned FROM company_assignments ca LEFT JOIN placement_agreements pa ON pa.id = ca.placement_agreement_id WHERE ca.placement_agreement_id IS NOT NULL AND (pa.id IS NULL OR pa.assignment_id <> ca.id OR pa.company_id <> ca.company_id);` -> `0`.
+- **Tested Invariants:** B6.2 -> B6.4 `CompanyAssignment` creation (`technical_validation=False`, `Draft` preserved), SQL immutability (`UPDATE company_assignments SET role = 'Admin'` -> `IntegrityError`), atomic revocation (`ended_at IS NOT NULL`), and all 4 historical migration preservation tests (`199 passed, 0 failed, 0 skipped`).
+- **Untested Dedicated Invariants:** Dedicated negative SQL tests for `placement_agreement_guard()` (`revoked_at` manipulation / reopening), `placement_authorization_guard()`, and concurrent `authorize_placement()` calls are enforced by PostgreSQL triggers/locks in `0019`/`0020` and `core/placement/service.py`, but do not have standalone test cases in `test_placement.py`.
+
 ## 3. Acceptance Recommendation
 - **APPROVED FOR DEVELOPMENT REVIEW** (Stop here; no merge, production deployment, or B6.5/B6.6 work).
