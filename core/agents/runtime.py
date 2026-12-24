@@ -81,6 +81,18 @@ def _check_policy(db, task):
             raise RuntimeDenied(str(exc)) from exc
     if not agent or agent.lifecycle_status != "Active":
         raise RuntimeDenied("Agent is not active", "agent_inactive")
+    if getattr(task, "assignment_id", None) and getattr(task, "company_id", None):
+        from infrastructure.database.models import PlacementAgreement
+        ag = (
+            db.query(PlacementAgreement)
+            .filter(
+                PlacementAgreement.assignment_id == task.assignment_id,
+                PlacementAgreement.company_id == task.company_id,
+            )
+            .first()
+        )
+        if ag and (ag.status != "Active" or not ag.runtime_activation_authorized):
+            raise RuntimeDenied("PlacementAgreement is not runtime-authorized", "placement_inactive")
     budget = db.query(ResourceBudget).filter_by(agent_id=agent.id).populate_existing().first()
     if budget and budget.emergency_stop:
         raise RuntimeDenied("Emergency stop is active for this agent.", "emergency_stop")

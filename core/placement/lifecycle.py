@@ -192,22 +192,26 @@ def complete_placement(
     ag.completed_at = now
     ag.runtime_activation_authorized = False
 
-    if ag.assignment_id:
-        assignment = (
-            db.query(CompanyAssignment)
-            .filter(
-                CompanyAssignment.id == ag.assignment_id,
-                CompanyAssignment.company_id == company_id,
-            )
-            .with_for_update()
-            .first()
+    if not ag.assignment_id:
+        raise ValueError("PlacementAgreement is missing linked CompanyAssignment")
+    assignment = (
+        db.query(CompanyAssignment)
+        .filter(
+            CompanyAssignment.id == ag.assignment_id,
+            CompanyAssignment.company_id == company_id,
         )
-        if assignment and assignment.ended_at is None:
-            assignment.ended_at = now
+        .with_for_update()
+        .first()
+    )
+    if not assignment or assignment.placement_agreement_id != ag.id:
+        raise ValueError("Linked CompanyAssignment not found or mismatched")
+    if assignment.ended_at is None:
+        assignment.ended_at = now
 
     req = db.query(PlacementRequest).filter(PlacementRequest.id == ag.placement_request_id).first()
-    if req:
-        _release_holds(db, req)
+    if not req:
+        raise ValueError("Linked PlacementRequest not found")
+    _release_holds(db, req)
 
     _record_event(
         db,

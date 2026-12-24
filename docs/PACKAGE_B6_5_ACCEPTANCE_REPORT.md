@@ -10,14 +10,15 @@
   - Added immutable triggers on `employee_lifecycle_activations` and `employee_lifecycle_events`.
   - Extended `placement_agreement_guard()` to require an independent `Approved` `employee_lifecycle_activations` row (`approved_by <> requested_by`) before `runtime_activation_authorized` can become `TRUE`, and to block reopening `Completed` or `Revoked` agreements.
   - Preserved `0011_workforce_foundry.py` and `foundry_task_guard()` untouched.
-- **WP2 (`core/placement/lifecycle.py`):**
-  - Implemented `activate_placement()`, `suspend_placement()`, `reactivate_placement()`, `complete_placement()` (atomically ending `CompanyAssignment.ended_at` and releasing `CompanyAccountingHold` / `EmployeeCapacityWindow`), and `check_runtime_authorized()`.
+- **WP2 (`core/placement/lifecycle.py`, `core/agents/runtime.py`):**
+  - Implemented `activate_placement()`, `suspend_placement()`, `reactivate_placement()`, `complete_placement()` (fails atomically if `CompanyAssignment` or `PlacementRequest` is missing/mismatched), and `check_runtime_authorized()`.
+  - Integrated `PlacementAgreement` runtime authorization check into `core/agents/runtime.py` (`execute_task`) to deny execution if `status != "Active"` or `runtime_activation_authorized` is `False`.
 - **WP3 (`apps/api/routers/placement_v1.py`, `tests/integration/test_lifecycle_b65.py`):**
+  - Removed client-supplied `requested_by` from `LifecycleApprovalIn`; derived `requested_by` from the persisted `PlacementRequest` record.
   - Added authenticated lifecycle endpoints (`/agreements/{id}/activate`, `/suspend`, `/reactivate`, `/complete`).
 
 ## 2. Test & Build Results
-- **B6.5 Lifecycle Test (`pytest tests/integration/test_lifecycle_b65.py -q`):** **1 passed, 0 failed, 0 skipped, 3 warnings in 15.14s** (covers SQL bypass rejection, self-approval rejection, independent activation, suspension, independent reactivation, completion, hold/capacity release, and immutable `EmployeeLifecycleEvent` audit trail).
-- **B6.4 Placement Suite (`pytest tests/integration/test_placement.py -q`):** **7 passed, 0 failed, 0 skipped** (executed in the prior run on the same branch).
+- **B6.5 + B6.4 Focused Suites (`pytest tests/integration/test_lifecycle_b65.py tests/integration/test_placement.py -q`):** **8 passed, 0 failed, 0 skipped, 3 warnings in 36.05s**.
 - **Frontend (`apps/web`):** `npx tsc --noEmit` and `npm run build` **PASSED** (19 static routes built in 58s).
 - **Production Blocker:** Package A independent Windows-profile recovery (`docs/PACKAGE_A_RECOVERY_VALIDATION.md`) remains **OPEN**.
 

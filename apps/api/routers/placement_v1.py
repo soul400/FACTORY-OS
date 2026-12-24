@@ -216,7 +216,6 @@ def get_history(request_id: str, company_id: str, request: Request, db: Session 
 
 class LifecycleApprovalIn(BaseModel):
     company_id: str
-    requested_by: str
     reason: str = ""
 
 
@@ -226,11 +225,16 @@ def activate_agreement(agreement_id: str, payload: LifecycleApprovalIn, request:
     _require_company_role(db, actor, payload.company_id, APPROVE_ROLES)
     try:
         from core.placement import lifecycle
+        from infrastructure.database.models import PlacementAgreement, PlacementRequest
+        ag_row = db.query(PlacementAgreement).filter_by(id=agreement_id, company_id=payload.company_id).first()
+        req_row = db.query(PlacementRequest).filter_by(id=ag_row.placement_request_id).first() if ag_row else None
+        if not req_row:
+            raise ValueError("PlacementAgreement or PlacementRequest not found")
         ag = lifecycle.activate_placement(
             db,
             placement_agreement_id=agreement_id,
             company_id=payload.company_id,
-            requested_by=payload.requested_by,
+            requested_by=req_row.requested_by,
             approved_by=actor,
             reason=payload.reason,
         )
@@ -264,11 +268,16 @@ def reactivate_agreement(agreement_id: str, payload: LifecycleApprovalIn, reques
     _require_company_role(db, actor, payload.company_id, APPROVE_ROLES)
     try:
         from core.placement import lifecycle
+        from infrastructure.database.models import PlacementAgreement, PlacementRequest
+        ag_row = db.query(PlacementAgreement).filter_by(id=agreement_id, company_id=payload.company_id).first()
+        req_row = db.query(PlacementRequest).filter_by(id=ag_row.placement_request_id).first() if ag_row else None
+        if not req_row:
+            raise ValueError("PlacementAgreement or PlacementRequest not found")
         ag = lifecycle.reactivate_placement(
             db,
             placement_agreement_id=agreement_id,
             company_id=payload.company_id,
-            requested_by=payload.requested_by,
+            requested_by=req_row.requested_by,
             approved_by=actor,
             reason=payload.reason,
         )
