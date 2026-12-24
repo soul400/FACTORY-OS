@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import { useOperatorRole } from "./AuthGate";
 import { usePathname } from "next/navigation";
-import { createContext, useContext, useState } from "react";
+import { createContext, useContext, useState, useEffect } from "react";
 import {
   Activity,
   Award,
@@ -29,10 +30,12 @@ export function useLang() {
 }
 
 const NAV_ITEMS = [
+  { href: "/factory-hq", ar: "مقر المصنع", en: "Factory HQ", icon: Building2 },
   { href: "/", ar: "مركز القيادة", en: "Command Center", icon: LayoutDashboard },
   { href: "/agents", ar: "الوكلاء الرقميون", en: "Digital Agents", icon: Bot },
   { href: "/studio", ar: "استوديو الوكيل", en: "Agent Studio", icon: Sliders },
   { href: "/organization", ar: "الهيكل التنظيمي", en: "Organization", icon: Building2 },
+  { href: "/company-workspace", ar: "مساحة الشركات", en: "Company Workspace", icon: Building2 },
   { href: "/companies", ar: "الشركات الافتراضية", en: "Virtual Companies", icon: Building2 },
   { href: "/foundry", ar: "مسبك المنتجات", en: "Product Foundry", icon: Sparkles },
   { href: "/skills", ar: "المهارات", en: "Skills", icon: Sparkles },
@@ -58,7 +61,9 @@ export function AppShell({
   children: React.ReactNode;
 }) {
   const [lang, setLang] = useState<Lang>("ar");
+  useEffect(() => { const saved = localStorage.getItem("factory-lang"); if (saved === "ar" || saved === "en") setLang(saved); }, []);
   const pathname = usePathname();
+  const operatorRole = useOperatorRole();
   const isAr = lang === "ar";
 
   return (
@@ -78,14 +83,14 @@ export function AppShell({
             </div>
             <button
               type="button"
-              onClick={() => setLang(isAr ? "en" : "ar")}
+              onClick={() => { const next = isAr ? "en" : "ar"; setLang(next); localStorage.setItem("factory-lang", next); window.dispatchEvent(new Event("factory-language-change")); }}
               className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
             >
               {isAr ? "EN" : "عربي"}
             </button>
           </div>
           <nav className="p-3 flex lg:flex-col gap-1 overflow-x-auto">
-            {NAV_ITEMS.map((item) => {
+            {NAV_ITEMS.filter(item => operatorRole === "owner" || ["/company-workspace", "/factory-hq"].includes(item.href)).map((item) => {
               const Icon = item.icon;
               const active = pathname === item.href;
               return (

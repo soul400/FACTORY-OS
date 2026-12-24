@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { AppShell, useLang } from "@/components/AppShell";
-import { API_URL } from "@/lib/api";
+import { API_URL, apiFetch as fetch } from "@/lib/api";
 
 interface PolicyItem {
   id: string;
@@ -16,6 +16,8 @@ interface ApprovalItem {
   permission_class: string;
   tool_name: string;
   reason: string;
+  action_digest: string | null;
+  action: { objective: string; input: Record<string, unknown> } | null;
   status: string;
 }
 
@@ -64,12 +66,13 @@ function GovernanceContent() {
     if (res.ok) setMsg(stop ? (isAr ? "تم تفعيل الإيقاف الطارئ" : "Emergency stop activated") : (isAr ? "تم رفع الإيقاف الطارئ" : "Emergency stop cleared"));
   };
 
-  const decide = async (id: string, decision: "Approved" | "Rejected") => {
-    await fetch(`${API_URL}/approvals/${id}/decide`, {
+  const decide = async (approval: ApprovalItem, decision: "Approved" | "Rejected") => {
+    const res = await fetch(`${API_URL}/approvals/${approval.id}/decide`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ decision, decided_by: "operator" }),
+      body: JSON.stringify({ decision, action_digest: approval.action_digest }),
     });
+    if (!res.ok) { const result = await res.json(); setMsg(result.detail || "Approval failed"); return; }
     await loadAll();
   };
 
@@ -80,7 +83,7 @@ function GovernanceContent() {
       <div className="rounded-xl border border-red-200 bg-white p-5 shadow-sm flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-base font-semibold text-slate-900">{isAr ? "الإيقاف الطارئ للوكيل (Emergency Stop)" : "Agent Emergency Stop"}</h2>
-          <p className="text-xs text-slate-500">{isAr ? "يمنع الوكيل فوراً من استدعاء أي أداة." : "Immediately blocks all tool calls for the selected agent."}</p>
+          <p className="text-xs text-slate-500">{isAr ? "يمنع بدء أدوات وتوليد جديد ويعيد فحص العمل الجاري عند نقاط التحقق." : "Blocks new tools and generation, and checks running work at cooperative checkpoints."}</p>
         </div>
         <div className="flex gap-2">
           <select value={stopAgentId} onChange={(e) => setStopAgentId(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm">
@@ -101,10 +104,11 @@ function GovernanceContent() {
                 <span>{ap.status}</span>
               </div>
               <p className="text-slate-700">{ap.reason}</p>
-              {ap.status === "Pending" && (
+              {ap.action && <details><summary>{isAr ? "تفاصيل الإجراء" : "Action details"}</summary><p dir="auto">{ap.action.objective}</p><pre dir="ltr" className="whitespace-pre-wrap break-all">{JSON.stringify(ap.action.input, null, 2)}</pre></details>}
+              {ap.status === "Pending" && ap.action_digest && (
                 <div className="flex gap-2">
-                  <button onClick={() => decide(ap.id, "Approved")} className="rounded bg-emerald-600 px-2.5 py-1 text-white">{isAr ? "موافقة" : "Approve"}</button>
-                  <button onClick={() => decide(ap.id, "Rejected")} className="rounded bg-red-600 px-2.5 py-1 text-white">{isAr ? "رفض" : "Reject"}</button>
+                  <button onClick={() => decide(ap, "Approved")} className="rounded bg-emerald-600 px-2.5 py-1 text-white">{isAr ? "موافقة" : "Approve"}</button>
+                  <button onClick={() => decide(ap, "Rejected")} className="rounded bg-red-600 px-2.5 py-1 text-white">{isAr ? "رفض" : "Reject"}</button>
                 </div>
               )}
             </div>

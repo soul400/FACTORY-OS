@@ -69,7 +69,7 @@ def create_objective(
     description: str = "",
     department_id: str | None = None,
 ) -> CompanyObjective:
-    if not db.query(VirtualCompany).filter(VirtualCompany.id == company_id).first():
+    if not db.query(VirtualCompany).filter(VirtualCompany.id == company_id, VirtualCompany.managed.is_(False)).first():
         raise ValueError("Virtual company not found.")
     obj = CompanyObjective(
         company_id=company_id,
@@ -93,7 +93,7 @@ def create_kpi(
     unit: str = "%",
     objective_id: str | None = None,
 ) -> CompanyKPI:
-    if not db.query(VirtualCompany).filter(VirtualCompany.id == company_id).first():
+    if not db.query(VirtualCompany).filter(VirtualCompany.id == company_id, VirtualCompany.managed.is_(False)).first():
         raise ValueError("Virtual company not found.")
     kpi = CompanyKPI(
         company_id=company_id,
@@ -124,7 +124,7 @@ def create_company_workflow(
     description: str = "",
     steps: list[dict[str, str]],
 ) -> CompanyWorkflow:
-    if not db.query(VirtualCompany).filter(VirtualCompany.id == company_id).first():
+    if not db.query(VirtualCompany).filter(VirtualCompany.id == company_id, VirtualCompany.managed.is_(False)).first():
         raise ValueError("Virtual company not found.")
     if not steps:
         raise ValueError("Workflow must contain at least one step.")
@@ -153,9 +153,10 @@ def run_company_workflow(db: Session, *, workflow: CompanyWorkflow) -> list[str]
             objective=step.get("objective", "Execute workflow step."),
             agent_id=step["agent_id"],
             input_payload={"company_id": workflow.company_id, "workflow_id": workflow.id, "step": idx},
+            commit=False,
         )
         if prev_task_id:
-            add_task_dependency(db, task_id=task.id, depends_on_task_id=prev_task_id)
+            add_task_dependency(db, task_id=task.id, depends_on_task_id=prev_task_id, commit=False)
         created_task_ids.append(task.id)
         prev_task_id = task.id
 
@@ -176,7 +177,7 @@ def run_company_workflow(db: Session, *, workflow: CompanyWorkflow) -> list[str]
 
 
 def get_company_analytics(db: Session, *, company_id: str) -> dict[str, Any]:
-    company = db.query(VirtualCompany).filter(VirtualCompany.id == company_id).first()
+    company = db.query(VirtualCompany).filter(VirtualCompany.id == company_id, VirtualCompany.managed.is_(False)).first()
     if not company:
         raise ValueError("Virtual company not found.")
 
@@ -191,7 +192,7 @@ def get_company_analytics(db: Session, *, company_id: str) -> dict[str, Any]:
         .filter(OrgAssignmentHistory.organization_id == company.organization_id, OrgAssignmentHistory.ended_at.is_(None))
         .all()
     ]
-    tasks = db.query(Task).filter(Task.agent_id.in_(assigned_agent_ids)).all() if assigned_agent_ids else []
+    tasks = db.query(Task).filter(Task.agent_id.in_(assigned_agent_ids), Task.company_id.is_(None)).all() if assigned_agent_ids else []
     completed_tasks = sum(1 for t in tasks if t.status == "Completed")
 
     avg_kpi_pct = 0.0

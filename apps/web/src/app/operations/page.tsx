@@ -2,12 +2,13 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { AppShell, useLang } from "@/components/AppShell";
-import { API_URL } from "@/lib/api";
+import { API_URL, apiFetch as fetch } from "@/lib/api";
 
 interface TaskRow {
   id: string;
   title: string;
   status: string;
+  can_retry: boolean;
   priority: number;
   error_message: string | null;
   output_payload: { text?: string } | null;
@@ -52,10 +53,10 @@ function OperationsContent() {
                 {t.error_message && <div className="text-xs text-red-600 mt-1">{t.error_message}</div>}
               </div>
               <div className="flex gap-2 text-xs">
-                {!["Completed", "Cancelled"].includes(t.status) && (
+                {!["Completed", "Cancelled", "Failed", "CancellationRequested"].includes(t.status) && (
                   <button onClick={() => act(t.id, "cancel")} className="rounded bg-red-600 px-2.5 py-1 text-white">{isAr ? "إلغاء" : "Cancel"}</button>
                 )}
-                {["Failed", "Cancelled"].includes(t.status) && (
+                {t.can_retry && (
                   <button onClick={() => act(t.id, "retry")} className="rounded bg-blue-600 px-2.5 py-1 text-white">{isAr ? "إعادة المحاولة" : "Retry"}</button>
                 )}
               </div>

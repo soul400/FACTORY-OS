@@ -14,7 +14,7 @@ from core.agents.service import (
     update_agent_with_version,
 )
 from core.models.gateway import ModelGatewayError
-from infrastructure.database.models import Agent, AgentExecution, AgentVersion
+from infrastructure.database.models import Agent, AgentExecution, AgentVersion, Task
 from infrastructure.database.session import get_db
 
 router = APIRouter(prefix="/api/v1/agents", tags=["agents-v1"])
@@ -161,6 +161,8 @@ def test_agent_v1(agent_id: str, payload: AgentTestRequest, db: Session = Depend
         raise HTTPException(status_code=404, detail="Agent not found.")
     try:
         return test_agent_safe(db, agent=agent, test_prompt=payload.prompt)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ModelGatewayError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
@@ -180,8 +182,8 @@ def activate_agent_v1(agent_id: str, db: Session = Depends(get_db)) -> dict[str,
 @router.get("/{agent_id}/executions")
 def list_agent_executions_v1(agent_id: str, db: Session = Depends(get_db)) -> list[dict[str, Any]]:
     rows = (
-        db.query(AgentExecution)
-        .filter(AgentExecution.agent_id == agent_id)
+        db.query(AgentExecution).join(Task,Task.id==AgentExecution.task_id)
+        .filter(AgentExecution.agent_id == agent_id,Task.company_id.is_(None))
         .order_by(AgentExecution.created_at.desc())
         .limit(30)
         .all()

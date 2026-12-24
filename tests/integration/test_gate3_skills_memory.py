@@ -11,7 +11,7 @@ client = TestClient(app)
 
 def test_gate3_skills_lifecycle_and_import_security_gate():
     suffix = uuid.uuid4().hex[:8]
-    agent = client.post("/api/v1/agents", json={"name": f"skill-agent-{suffix}", "role": "Analyst"}).json()
+    agent = client.post("/api/v1/agents", json={"lifecycle_status": "Active", "name": f"skill-agent-{suffix}", "role": "Analyst"}).json()
     agent_id = agent["id"]
 
     # 1. Register approved skill + add v2
@@ -76,8 +76,8 @@ def test_gate3_skills_lifecycle_and_import_security_gate():
 
 def test_gate3_memory_isolation_and_trust_levels():
     suffix = uuid.uuid4().hex[:8]
-    a1 = client.post("/api/v1/agents", json={"name": f"mem-a-{suffix}", "role": "Agent A"}).json()["id"]
-    a2 = client.post("/api/v1/agents", json={"name": f"mem-b-{suffix}", "role": "Agent B"}).json()["id"]
+    a1 = client.post("/api/v1/agents", json={"lifecycle_status": "Active", "name": f"mem-a-{suffix}", "role": "Agent A"}).json()["id"]
+    a2 = client.post("/api/v1/agents", json={"lifecycle_status": "Active", "name": f"mem-b-{suffix}", "role": "Agent B"}).json()["id"]
 
     # 1. Agent A memory: A can read, B is blocked (403)
     m_res = client.post(

@@ -65,7 +65,7 @@ class WorkflowCreate(BaseModel):
 
 @router.get("")
 def list_companies(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
-    rows = db.query(VirtualCompany).order_by(VirtualCompany.created_at.desc()).all()
+    rows = db.query(VirtualCompany).filter(VirtualCompany.managed.is_(False)).order_by(VirtualCompany.created_at.desc()).all()
     return [
         {
             "id": c.id,
@@ -149,7 +149,11 @@ def run_workflow_endpoint(workflow_id: str, db: Session = Depends(get_db)) -> di
     wf = db.query(CompanyWorkflow).filter(CompanyWorkflow.id == workflow_id).first()
     if not wf:
         raise HTTPException(status_code=404, detail="Workflow not found.")
-    task_ids = run_company_workflow(db, workflow=wf)
+    try:
+        task_ids = run_company_workflow(db, workflow=wf)
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"workflow_id": wf.id, "status": wf.status, "task_ids": task_ids}
 
 

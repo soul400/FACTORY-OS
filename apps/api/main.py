@@ -1,8 +1,15 @@
 """FACTORY OS — FastAPI Application (Phase 1)."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Any
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
+from fastapi.exceptions import RequestValidationError
+from core.auth.service import OPERATOR_ROLES, authenticate
+from core.observability.audit import operator_identity
+from apps.api.routers.auth_v1 import router as auth_router, get_request_token
+from apps.api.routers.managed_companies_v2 import router as managed_companies_router
+from infrastructure.database.session import SessionLocal
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy import text
@@ -12,6 +19,9 @@ from core.config import get_settings
 from core.models.gateway import ModelGateway, ModelGatewayError
 from core.observability.audit import record_audit_event
 from core.orchestration.queue import enqueue_task
+from core.orchestration.service import can_retry_task
+from core.orchestration.lifecycle import lock_task, reconcile_parent
+from core.permissions.engine import action_digest, TOOL_PERMISSIONS
 from infrastructure.database.models import (
     Agent,
     AgentExecution,
@@ -20,6 +30,7 @@ from infrastructure.database.models import (
     AuditEvent,
     ModelHealthCheck,
     Task,
+    WorkerHeartbeat,
 )
 from infrastructure.database.session import get_db
 
@@ -36,7 +47,43 @@ from apps.api.routers.skills_v1 import router as skills_v1_router
 
 settings = get_settings()
 app = FastAPI(title="FACTORY OS API", version="0.8.0")
+from apps.api.routers.factory_v2 import router as factory_router
+from core.companies.service import ScopeDenied
+from sqlalchemy.exc import IntegrityError
+app.include_router(factory_router)
+from apps.api.routers.workforce_v3 import router as workforce_router
+app.include_router(workforce_router)
+from apps.api.routers.academy_v4 import router as academy_router
+from apps.api.routers.coordination import router as coordination_router
+from apps.api.routers.governance import router as governance_router
+app.include_router(governance_router)
+from apps.api.routers.talent import router as talent_router
+app.include_router(talent_router)
+from apps.api.routers.recruitment import router as recruitment_router
+app.include_router(recruitment_router)
+from apps.api.routers.placement_v1 import router as placement_router
+app.include_router(placement_router)
+app.include_router(coordination_router)
+app.include_router(academy_router)
 
+@app.exception_handler(ScopeDenied)
+async def factory_scope_denied(request: Request, exc: ScopeDenied):
+    return JSONResponse(status_code=403, content={'detail':'Factory operation not permitted'})
+
+@app.exception_handler(IntegrityError)
+async def relational_conflict(request: Request, exc: IntegrityError):
+    return JSONResponse(status_code=409, content={'detail':'Relational state conflict'})
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    # Do not echo potentially sensitive input/passwords in validation errors.
+    return JSONResponse(status_code=422, content={"detail": [
+        {"loc": list(e.get("loc", ())), "type": e.get("type", "validation_error")}
+        for e in exc.errors()
+    ]})
+
+app.include_router(auth_router)
+app.include_router(managed_companies_router)
 app.include_router(agents_v1_router)
 app.include_router(organizations_v1_router)
 app.include_router(skills_v1_router)
@@ -48,9 +95,38 @@ app.include_router(companies_v1_router)
 app.include_router(foundry_v1_router)
 app.include_router(factories_v1_router)
 
+@app.middleware("http")
+async def require_operator(request: Request, call_next):
+    # Same-origin/explicit trusted local web origin for cookie-authenticated writes.
+    origin = request.headers.get("origin")
+    if request.method not in {"GET", "HEAD", "OPTIONS"} and origin and origin not in settings.trusted_web_origins:
+        return JSONResponse({"detail": "Origin denied"}, status_code=403)
+    public = {"/health", "/live", "/api/v1/auth/status", "/api/v1/auth/bootstrap", "/api/v1/auth/login"}
+    if request.method == "OPTIONS" or request.url.path in public:
+        return await call_next(request)
+    with SessionLocal() as db:
+        user = authenticate(db, get_request_token(request))
+        if not user or user.role not in OPERATOR_ROLES:
+            return JSONResponse({"detail": "Authentication required"}, status_code=401)
+        request.state.operator_id = user.id
+        request.state.operator_role = user.role
+        # Existing endpoints have group-wide visibility; only the group owner may use them.
+        path = request.url.path
+        scoped = path == "/api/v2/companies" or path.startswith("/api/v2/companies/") or path.startswith('/api/v2/factory/')
+        if user.role != "owner" and not scoped and path not in {"/api/v1/auth/me", "/api/v1/auth/logout"}:
+            return JSONResponse({"detail": "Explicit company context required"}, status_code=403)
+    identity = operator_identity.set(request.state.operator_id)
+    try:
+        response = await call_next(request)
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+    finally:
+        operator_identity.reset(identity)
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://127.0.0.1:3000", "http://localhost:3000"],
+    allow_origins=settings.trusted_web_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -80,28 +156,38 @@ class TaskCreate(BaseModel):
 
 class ApprovalDecision(BaseModel):
     decision: str = Field(..., pattern="^(Approved|Rejected)$")
-    decided_by: str = "operator"
+    action_digest: str = Field(min_length=64, max_length=64)
+    decided_by: str | None = None  # deprecated; identity always comes from session
+
+
+@app.get("/live")
+def live():
+    return {"status": "alive"}
 
 
 @app.get("/health")
-def health(db: Session = Depends(get_db)) -> dict[str, Any]:
+def health(db: Session = Depends(get_db)):
     db_ok = False
-    db_error = None
+    worker_ok = False
     try:
         db.execute(text("SELECT 1"))
         db_ok = True
-    except Exception as exc:
-        db_error = str(exc)
-
-    gw = ModelGateway()
-    ollama_health = gw.check_health()
-
-    return {
-        "status": "healthy" if db_ok else "degraded",
-        "database": {"connected": db_ok, "error": db_error},
-        "ollama": ollama_health,
+        worker_ok = db.query(WorkerHeartbeat).filter(
+            WorkerHeartbeat.seen_at > datetime.now(timezone.utc) - timedelta(seconds=30)
+        ).first() is not None
+    except Exception:
+        db.rollback()
+        db_ok = False
+    ollama_health = ModelGateway().check_health()
+    ready = db_ok and worker_ok and ollama_health["is_healthy"]
+    return JSONResponse({
+        "status": "healthy" if ready else "degraded",
+        "database": {"connected": db_ok},
+        "worker": {"connected": worker_ok},
+        "ollama": {"is_healthy": ollama_health["is_healthy"], "models": ollama_health["models"],
+                   "latency_ms": ollama_health["latency_ms"]},
         "timestamp": datetime.now(timezone.utc).isoformat(),
-    }
+    }, status_code=200 if ready else 503)
 
 
 @app.get("/models")
@@ -206,7 +292,7 @@ def create_agent(payload: AgentCreate, db: Session = Depends(get_db)) -> dict[st
 
 @app.get("/tasks")
 def list_tasks(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
-    tasks = db.query(Task).order_by(Task.created_at.desc()).limit(50).all()
+    tasks = db.query(Task).filter(Task.company_id.is_(None)).order_by(Task.created_at.desc()).limit(50).all()
     return [
         {
             "id": t.id,
@@ -214,6 +300,7 @@ def list_tasks(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
             "objective": t.objective,
             "agent_id": t.agent_id,
             "status": t.status,
+            "can_retry": can_retry_task(t),
             "priority": t.priority,
             "requested_tool": t.requested_tool,
             "requested_permission": t.requested_permission,
@@ -231,6 +318,8 @@ def create_task(payload: TaskCreate, db: Session = Depends(get_db)) -> dict[str,
     agent = db.query(Agent).filter(Agent.id == payload.agent_id).first()
     if not agent:
         raise HTTPException(status_code=404, detail="Agent not found.")
+    if agent.lifecycle_status != "Active":
+        raise HTTPException(status_code=409, detail="Agent must be Active")
 
     task = enqueue_task(
         db,
@@ -253,7 +342,7 @@ def create_task(payload: TaskCreate, db: Session = Depends(get_db)) -> dict[str,
 
 @app.get("/tasks/{task_id}")
 def get_task(task_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
-    task = db.query(Task).filter(Task.id == task_id).first()
+    task = db.query(Task).filter(Task.id == task_id, Task.company_id.is_(None)).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found.")
     executions = (
@@ -272,6 +361,11 @@ def get_task(task_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
         "requested_permission": task.requested_permission,
         "output_payload": task.output_payload,
         "error_message": task.error_message,
+        "failure_category": task.failure_category,
+        "retry_count": task.retry_count,
+        "next_retry_at": task.next_retry_at.isoformat() if task.next_retry_at else None,
+        "cumulative_prompt_tokens": task.cumulative_prompt_tokens,
+        "cumulative_completion_tokens": task.cumulative_completion_tokens,
         "created_at": task.created_at.isoformat(),
         "completed_at": task.completed_at.isoformat() if task.completed_at else None,
         "executions": [
@@ -293,7 +387,7 @@ def get_task(task_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
 
 @app.get("/approvals")
 def list_approvals(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
-    items = db.query(ApprovalRequest).order_by(ApprovalRequest.created_at.desc()).limit(50).all()
+    items = db.query(ApprovalRequest).join(Task, Task.id==ApprovalRequest.task_id).filter(Task.company_id.is_(None)).order_by(ApprovalRequest.created_at.desc()).limit(50).all()
     return [
         {
             "id": a.id,
@@ -302,6 +396,9 @@ def list_approvals(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
             "permission_class": a.permission_class,
             "tool_name": a.tool_name,
             "reason": a.reason,
+            "action_digest": a.action_digest,
+            "action": {"objective": db.get(Task, a.task_id).objective,
+                       "input": db.get(Task, a.task_id).input_payload} if db.get(Task, a.task_id) else None,
             "status": a.status,
             "decided_by": a.decided_by,
             "created_at": a.created_at.isoformat(),
@@ -311,41 +408,46 @@ def list_approvals(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
 
 
 @app.post("/approvals/{approval_id}/decide")
-def decide_approval(approval_id: str, payload: ApprovalDecision, db: Session = Depends(get_db)) -> dict[str, Any]:
-    req = db.query(ApprovalRequest).filter(ApprovalRequest.id == approval_id).first()
+def decide_approval(approval_id: str, payload: ApprovalDecision, request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
+    req = db.get(ApprovalRequest, approval_id)
     if not req:
         raise HTTPException(status_code=404, detail="Approval request not found.")
+    task = lock_task(db, req.task_id)
+    db.refresh(req, with_for_update=True)
+    if task and task.company_id is not None:
+        raise HTTPException(status_code=404, detail="Approval request not found.")
+    if not task or task.status != "WaitingApproval" or req.status != "Pending":
+        raise HTTPException(status_code=409, detail="Approval is no longer pending")
+    agent = db.get(Agent, task.agent_id)
+    actual = TOOL_PERMISSIONS.get(req.tool_name)
+    if (not agent or not actual or req.agent_id != agent.id or
+        task.requested_tool != req.tool_name or req.permission_class != actual
+        or payload.action_digest != req.action_digest
+        or req.action_digest != action_digest(task, agent, req.tool_name, actual)):
+        raise HTTPException(status_code=409, detail="Approval no longer matches the requested action")
     req.status = payload.decision
-    req.decided_by = payload.decided_by
+    req.decided_by = request.state.operator_id
     req.decided_at = datetime.now(timezone.utc)
-
-    task = db.query(Task).filter(Task.id == req.task_id).first()
-    if task and task.status == "WaitingApproval":
-        if payload.decision == "Approved":
-            task.status = "Queued"
-            task.error_message = None
-        else:
-            task.status = "Failed"
-            task.error_message = f"Approval rejected by {payload.decided_by}."
-            task.completed_at = datetime.now(timezone.utc)
-
+    if payload.decision == "Approved":
+        task.status = "Queued"
+        task.error_message = None
+    else:
+        task.status = "Failed"
+        task.failure_category = "permission_denied"
+        task.error_message = "Approval rejected"
+        task.completed_at = datetime.now(timezone.utc)
+    record_audit_event(db, event_type=f"approval.{payload.decision.lower()}", actor_type="user",
+                       actor_id=request.state.operator_id, resource_type="approval_request",
+                       resource_id=req.id, details={"task_id": task.id}, commit=False)
     db.commit()
-    record_audit_event(
-        db,
-        event_type=f"approval.{payload.decision.lower()}",
-        actor_type="user",
-        actor_id=payload.decided_by,
-        resource_type="approval_request",
-        resource_id=req.id,
-        outcome="success",
-        details={"task_id": req.task_id, "decision": payload.decision},
-    )
-    return {"id": req.id, "status": req.status, "task_status": task.status if task else None}
+    if task.status == "Failed":
+        reconcile_parent(db, task.parent_task_id)
+    return {"id": req.id, "status": req.status, "task_status": task.status}
 
 
 @app.get("/audit-events")
 def list_audit_events(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
-    events = db.query(AuditEvent).order_by(AuditEvent.created_at.desc()).limit(50).all()
+    events = db.query(AuditEvent).filter(AuditEvent.company_id.is_(None)).order_by(AuditEvent.created_at.desc()).limit(50).all()
     return [
         {
             "id": ev.id,

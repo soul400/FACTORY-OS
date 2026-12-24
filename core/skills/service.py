@@ -235,6 +235,7 @@ def record_skill_usage(
     task_id: str | None = None,
     outcome: str = "success",
     duration_ms: int = 0,
+    commit: bool = True,
 ) -> SkillUsageLog:
     row = SkillUsageLog(
         skill_id=skill_id,
@@ -244,8 +245,11 @@ def record_skill_usage(
         duration_ms=duration_ms,
     )
     db.add(row)
-    db.commit()
-    db.refresh(row)
+    if commit:
+        db.commit()
+        db.refresh(row)
+    else:
+        db.flush()
     return row
 
 
