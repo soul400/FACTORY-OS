@@ -254,3 +254,97 @@ def test_b63_1_positive_real_b62_to_placement_e2e(isolated_clients):
         assert win.status == "Released"
         hist = db.query(PlacementHistory).filter_by(placement_request_id=req.id).all()
         assert [h.event_type for h in hist] == ["placement.requested", "placement.approved", "placement.revoked"]
+
+
+def test_b64_merge_gate_sql_guards_concurrent_approval_and_historical_null():
+    from sqlalchemy.exc import IntegrityError
+    from test_workforce_foundry import client as b3_client
+    from test_recruitment import act, prepared, complete, client as rec_client
+    from core.auth.service import bootstrap
+    from infrastructure.database.models import Agent, AgentVersion, CompanyAssignment
+
+    with SessionLocal() as db:
+        bootstrap(db, "merge-owner", "GovPass123!")
+        db.commit()
+    assert rec_client.post("/api/v1/auth/login", json={"username": "merge-owner", "password": "GovPass123!"}).status_code == 200
+    assert b3_client.post("/api/v1/auth/login", json={"username": "merge-owner", "password": "GovPass123!"}).status_code == 200
+
+    env, url = prepared(qualified=True)
+    complete(env, url)
+    assert act(url, "Recommend", 5, env["reviewer"]).status_code == 200
+    rec_id = url.rsplit("/", 1)[-1]
+    now = datetime.now(timezone.utc)
+
+    with SessionLocal() as db:
+        tr_row = db.execute(text("SELECT company_id, unit_id FROM talent_requests WHERE id = :rid"), {"rid": rec_id}).one()
+        tm_row = db.execute(
+            text(
+                "SELECT m.employee, tp.revision_id FROM talent_matches m "
+                "JOIN talent_profiles tp ON tp.id = m.profile "
+                "WHERE m.request_id = :rid AND (m.result->>'eligible')::boolean = true LIMIT 1"
+            ),
+            {"rid": rec_id},
+        ).one()
+        comp_id, unit_id = tr_row[0], tr_row[1]
+        emp_id, rev_id = tm_row[0], tm_row[1]
+
+        # 1. Historical CompanyAssignment without PlacementAgreement
+        leg_agent = Agent(name="Legacy NonMfg", role="Analyst")
+        db.add(leg_agent)
+        db.flush()
+        leg_ver = AgentVersion(agent_id=leg_agent.id, version=1, spec_snapshot={"name": "Legacy NonMfg"})
+        db.add(leg_ver)
+        db.flush()
+        leg_assign = CompanyAssignment(company_id=comp_id, agent_id=leg_agent.id, version_id=leg_ver.id, role="Analyst")
+        db.add(leg_assign)
+        db.flush()
+        assert leg_assign.placement_agreement_id is None
+
+        # Close prior B3/B4 technical validation assignment
+        db.execute(text("UPDATE company_assignments SET ended_at = now() WHERE company_id = :cid AND ended_at IS NULL AND placement_agreement_id IS NULL AND agent_id <> :aid"), {"cid": comp_id, "aid": leg_agent.id})
+        cc = placement_service.create_cost_center(db, company_id=comp_id, code="CC-MG", name="Merge Gate", allocated_budget=Decimal("1000.00"))
+        req = placement_service.request_placement(
+            db, company_id=comp_id, unit_id=unit_id, recruitment_request_id=rec_id,
+            candidate_employee_id=emp_id, candidate_revision_id=rev_id, cost_center_id=cc.id,
+            requested_by="mg-req", start_at=now, end_at=now + timedelta(days=10), reserved_amount=Decimal("200.00"),
+        )
+        db.commit()
+        req_id = req.id
+
+    # 2. Concurrent approval attempts on the same PlacementRequest
+    def try_approve(reviewer):
+        with SessionLocal() as s:
+            try:
+                placement_service.authorize_placement(s, placement_request_id=req_id, company_id=comp_id, reviewer_id=reviewer, decision="Approved")
+                s.commit()
+                return "ok"
+            except ValueError:
+                s.rollback()
+                return "rejected"
+
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        f1 = ex.submit(try_approve, "mg-rev-1")
+        f2 = ex.submit(try_approve, "mg-rev-2")
+        assert sorted([f1.result(), f2.result()]) == ["ok", "rejected"]
+
+    # 3. Negative SQL tests on PlacementAuthorization & PlacementAgreement
+    with SessionLocal() as db:
+        with pytest.raises(IntegrityError):
+            db.execute(text("UPDATE placement_authorizations SET decision = 'Rejected' WHERE placement_request_id = :rid"), {"rid": req_id})
+        db.rollback()
+        with pytest.raises(IntegrityError):
+            db.execute(text("DELETE FROM placement_authorizations WHERE placement_request_id = :rid"), {"rid": req_id})
+        db.rollback()
+        with pytest.raises(IntegrityError):
+            db.execute(text("UPDATE placement_agreements SET revoked_at = now() WHERE placement_request_id = :rid"), {"rid": req_id})
+        db.rollback()
+        with pytest.raises(IntegrityError):
+            db.execute(text("UPDATE placement_agreements SET status = 'Revoked', revoked_at = NULL WHERE placement_request_id = :rid"), {"rid": req_id})
+        db.rollback()
+
+        # Revoke and verify reopening is rejected
+        placement_service.revoke_placement(db, placement_request_id=req_id, company_id=comp_id, actor_id="mg-rev-1", reason="Done")
+        db.commit()
+        with pytest.raises(IntegrityError):
+            db.execute(text("UPDATE placement_agreements SET status = 'Active' WHERE placement_request_id = :rid"), {"rid": req_id})
+        db.rollback()

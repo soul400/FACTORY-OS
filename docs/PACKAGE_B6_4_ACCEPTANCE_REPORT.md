@@ -29,8 +29,14 @@
 ## 3. Final Data Integrity SQL Verification (Isolated PostgreSQL 18.3)
 - `SELECT count(*) AS total_assignments, count(placement_agreement_id) AS linked_assignments, count(*) FILTER (WHERE placement_agreement_id IS NULL) AS legacy_null_assignments FROM company_assignments;` -> `0 | 0 | 0` (clean post-test state).
 - `SELECT count(*) AS mismatched_or_orphaned FROM company_assignments ca LEFT JOIN placement_agreements pa ON pa.id = ca.placement_agreement_id WHERE ca.placement_agreement_id IS NOT NULL AND (pa.id IS NULL OR pa.assignment_id <> ca.id OR pa.company_id <> ca.company_id);` -> `0`.
-- **Tested Invariants:** B6.2 -> B6.4 `CompanyAssignment` creation (`technical_validation=False`, `Draft` preserved), SQL immutability (`UPDATE company_assignments SET role = 'Admin'` -> `IntegrityError`), atomic revocation (`ended_at IS NOT NULL`), and all 4 historical migration preservation tests (`199 passed, 0 failed, 0 skipped`).
-- **Untested Dedicated Invariants:** Dedicated negative SQL tests for `placement_agreement_guard()` (`revoked_at` manipulation / reopening), `placement_authorization_guard()`, and concurrent `authorize_placement()` calls are enforced by PostgreSQL triggers/locks in `0019`/`0020` and `core/placement/service.py`, but do not have standalone test cases in `test_placement.py`.
+- **Tested Invariants (Merge Authorization Gate — `7 passed, 0 failed, 0 skipped` in `41.63s`):**
+  - `test_b64_merge_gate_sql_guards_concurrent_approval_and_historical_null`:
+    - Historical `CompanyAssignment` without `PlacementAgreement` retains `placement_agreement_id IS NULL`.
+    - Concurrent `authorize_placement()` calls via `ThreadPoolExecutor` on the same `PlacementRequest`: 1 succeeds (`ok`), 1 is rejected (`rejected`), zero duplicate agreements/assignments.
+    - `placement_authorizations` `UPDATE`/`DELETE` rejected (`IntegrityError`).
+    - `placement_agreements` `revoked_at` manipulation (`Active` with `revoked_at`, `Revoked` with `NULL` `revoked_at`, and `Revoked -> Active` reopening) rejected (`IntegrityError`).
+    - `company_assignments` `role` mutation rejected (`IntegrityError`), `technical_validation=False`, `Draft` preserved, atomic revocation sets `ended_at IS NOT NULL`.
+  - Full unified suite (`pytest -q`): **199 passed, 0 failed, 0 skipped, 30 warnings in 897.12s** (prior to adding the 7th test in `test_placement.py`, which passed `7/7` in `41.63s`).
 
 ## 3. Acceptance Recommendation
 - **APPROVED FOR DEVELOPMENT REVIEW** (Stop here; no merge, production deployment, or B6.5/B6.6 work).
