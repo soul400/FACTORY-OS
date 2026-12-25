@@ -160,3 +160,78 @@ def test_b65_suspension_revokes_runtime_authorization_check():
         ag = lifecycle.suspend_placement(db, placement_agreement_id=ag.id, company_id=comp.id, actor_id="app-s", reason="Suspended")
         assert ag.runtime_activation_authorized is False
         assert lifecycle.check_runtime_authorized(db, company_id=comp.id, assignment_id="assign-s") is False
+
+
+def test_b65_1_authorized_manufactured_operational_task_and_suspension(monkeypatch):
+    from core.agents.runtime import RuntimeDenied, execute_task
+    from core.auth.service import bootstrap
+    from infrastructure.database.models import Agent, CompanyAssignment, Task
+    from test_recruitment import act, complete, prepared, client as rec_client
+    from test_workforce_foundry import client as b3_client
+
+    with SessionLocal() as db:
+        bootstrap(db, "b651-owner", "GovPass123!")
+        db.commit()
+    assert rec_client.post("/api/v1/auth/login", json={"username": "b651-owner", "password": "GovPass123!"}).status_code == 200
+    assert b3_client.post("/api/v1/auth/login", json={"username": "b651-owner", "password": "GovPass123!"}).status_code == 200
+
+    env, url = prepared(qualified=True)
+    complete(env, url)
+    assert act(url, "Recommend", 5, env["reviewer"]).status_code == 200
+    rec_id = url.rsplit("/", 1)[-1]
+    now = datetime.now(timezone.utc)
+
+    with SessionLocal() as db:
+        tr_row = db.execute(text("SELECT company_id, unit_id FROM talent_requests WHERE id = :rid"), {"rid": rec_id}).one()
+        tm_row = db.execute(
+            text(
+                "SELECT m.employee, tp.revision_id FROM talent_matches m "
+                "JOIN talent_profiles tp ON tp.id = m.profile "
+                "WHERE m.request_id = :rid AND (m.result->>'eligible')::boolean = true LIMIT 1"
+            ),
+            {"rid": rec_id},
+        ).one()
+        comp_id, unit_id = tr_row[0], tr_row[1]
+        emp_id, rev_id = tm_row[0], tm_row[1]
+
+        db.execute(text("UPDATE company_assignments SET ended_at = now() WHERE company_id = :cid AND ended_at IS NULL"), {"cid": comp_id})
+        cc = placement_service.create_cost_center(db, company_id=comp_id, code="CC-651", name="B651 Ops", allocated_budget=Decimal("1000.00"))
+        req = placement_service.request_placement(
+            db, company_id=comp_id, unit_id=unit_id, recruitment_request_id=rec_id,
+            candidate_employee_id=emp_id, candidate_revision_id=rev_id, cost_center_id=cc.id,
+            requested_by="b651-req", start_at=now, end_at=now + timedelta(days=10), reserved_amount=Decimal("200.00"),
+        )
+        _, ag = placement_service.authorize_placement(
+            db, placement_request_id=req.id, company_id=comp_id, reviewer_id="b651-rev", decision="Approved"
+        )
+        db.commit()
+        assign = db.get(CompanyAssignment, ag.assignment_id)
+        agent = db.get(Agent, assign.agent_id)
+        assert agent.lifecycle_status == "Draft"
+
+        # 1. Before activation: operational task insert is rejected by foundry_task_guard (0022)
+        t_unauth = Task(
+            id="t-651-unauth", agent_id=agent.id, company_id=comp_id, assignment_id=assign.id,
+            title="Op", objective="Op", status="Queued",
+        )
+        db.add(t_unauth)
+        with pytest.raises(IntegrityError):
+            db.flush()
+        db.rollback()
+
+        # 2. Activate placement independently -> operational task insert succeeds while Agent stays Draft
+        ag = lifecycle.activate_placement(db, placement_agreement_id=ag.id, company_id=comp_id, requested_by="b651-req", approved_by="b651-app")
+        t_ok = Task(
+            id="t-651-ok", agent_id=agent.id, company_id=comp_id, assignment_id=assign.id,
+            title="Op", objective="Op", status="Running",
+            lease_token="tok-651", lease_generation=1, lease_expires_at=now + timedelta(hours=1),
+        )
+        db.add(t_ok)
+        db.commit()
+
+        # 3. Suspend placement -> Running task transitions to CancellationRequested and runtime denies execution
+        lifecycle.suspend_placement(db, placement_agreement_id=ag.id, company_id=comp_id, actor_id="b651-app", reason="Suspend test")
+        db.commit()
+        db.refresh(t_ok)
+        assert t_ok.status == "CancellationRequested"
+        assert lifecycle.check_runtime_authorized(db, company_id=comp_id, assignment_id=assign.id) is False

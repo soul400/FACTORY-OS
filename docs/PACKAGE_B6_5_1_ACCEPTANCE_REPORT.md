@@ -1,0 +1,27 @@
+# FACTORY OS — B6.5.1 Secure Manufactured Employee Runtime Acceptance Report
+
+- **Branch:** `antigravity/b6-5-1-manufactured-runtime`
+- **Baseline:** `origin/master @ 720a55c13c3cb5d18c83372aa9215ecefe22e363`
+- **Environment:** Windows 11, PostgreSQL 18.3 isolated lab (`127.0.0.1:55432`, `factory_os_test`, `factory_os_tester` with `NOCREATEDB`).
+
+## 1. Changed Files & Migration
+- `infrastructure/database/migrations/versions/0022_b6_5_1_manufactured_runtime.py`:
+  - Preserves `0011_workforce_foundry.py` and `ck_manufactured_inactive` untouched.
+  - Updates `foundry_task_guard()` with dual-path enforcement:
+    - **Path A (`foundry_revision_id IS NOT NULL`):** Exact `0011` model-only technical validation rules (plus `0012` `academy_activity_id` pass-through).
+    - **Path B (`foundry_revision_id IS NULL`):** Requires `CompanyAssignment` (`technical_validation = FALSE`, `ended_at IS NULL`), `PlacementAgreement` (`status = 'Active'`, `runtime_activation_authorized = TRUE`), `EmployeeRevision` (`TechnicallyValidated`), and `EmployeeLifecycleActivation` (`decision = 'Approved'`, `approved_by <> requested_by`).
+  - Safe `downgrade()` refuses rollback if any `manufactured = TRUE` operational task (`foundry_revision_id IS NULL`) exists.
+- `core/agents/runtime.py`:
+  - Authorizes `is_mfg_operational` execution when `CompanyAssignment` is open and `PlacementAgreement` is `Active` + `runtime_activation_authorized == True`, while preserving `Agent.lifecycle_status == 'Draft'`.
+- `core/placement/lifecycle.py`:
+  - `suspend_placement()` atomically transitions `Running` tasks on the suspended assignment to `CancellationRequested`.
+- `tests/integration/test_lifecycle_b65.py`:
+  - Added `test_b65_1_authorized_manufactured_operational_task_and_suspension` verifying pre-activation SQL denial (`IntegrityError`), post-activation operational `Task` insertion with `Agent.lifecycle_status == 'Draft'`, and suspension transitioning `Running` -> `CancellationRequested` + revoking runtime authorization.
+
+## 2. Test Results
+- **Focused B6.5.1 Suite (`pytest tests/integration/test_lifecycle_b65.py -q`):** **4 passed, 0 failed, 0 skipped, 3 warnings in 15.46s**.
+- **Migration `0022` Upgrade & Downgrade:** Verified `alembic downgrade 0021_b6_5_employee_lifecycle` and `alembic upgrade head` on isolated PostgreSQL 18.3.
+- **Production Blocker:** Package A independent Windows-profile recovery (`docs/PACKAGE_A_RECOVERY_VALIDATION.md`) remains **OPEN**.
+
+## 3. GO / NO-GO Recommendation
+- **GO FOR DEVELOPMENT REVIEW** (Stop here for owner review before any merge, deployment, or B6.6 work).
