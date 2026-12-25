@@ -19,8 +19,7 @@
 
 ## 2. Test & Build Results
 - **B6.5 + B6.4 Focused Suites (`pytest tests/integration/test_lifecycle_b65.py tests/integration/test_placement.py -q`):** **8 passed, 0 failed, 0 skipped, 3 warnings in 53.25s**.
-- **Full Unified Pytest Suite (`pytest -q`):** **195 passed, 6 failed, 0 skipped, 26 warnings in 813.09s (0:13:33)**.
-  - **6 Known Migration Snapshot/Head Expectations:** `test_0008` (expects `0020` instead of `0021`), and `test_coordination`, `test_governance_registry`, `test_recruitment`, `test_talent`, `test_workforce_academy` (`snapshot()` helpers do not yet exclude `employee_lifecycle_activations` and `employee_lifecycle_events`).
+- **Full Unified Pytest Suite (`pytest -q`):** **201 passed, 0 failed, 0 skipped, 30 warnings in 854.97s (0:14:14)** (after updating `test_company_migration.py` `head` to `0021_b6_5_employee_lifecycle` and excluding only the two new B6.5 lifecycle tables `employee_lifecycle_activations` and `employee_lifecycle_events` in the 5 historical `snapshot()` helpers).
 - **Frontend (`apps/web`):** `npx tsc --noEmit` and `npm run build` **PASSED** (19 static routes built in 33s).
 - **Production Blocker:** Package A independent Windows-profile recovery (`docs/PACKAGE_A_RECOVERY_VALIDATION.md`) remains **OPEN**.
 
