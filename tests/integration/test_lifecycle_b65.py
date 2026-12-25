@@ -124,3 +124,39 @@ def test_b65_runtime_execute_task_fail_closed_for_manufactured_employee():
         with pytest.raises(IntegrityError):
             db.flush()
         db.rollback()
+
+
+def test_b65_suspension_revokes_runtime_authorization_check():
+    from infrastructure.database.models import Organization, PlacementAgreement, PlacementRequest, VirtualCompany
+
+    now = datetime.now(timezone.utc)
+    with SessionLocal() as db:
+        org = Organization(id="org-susp-1", name="Susp Org")
+        db.add(org)
+        db.flush()
+        comp = VirtualCompany(id="comp-susp-1", name="Susp Corp", organization_id=org.id, status="Active")
+        db.add(comp)
+        db.flush()
+        from core.placement import service as ps
+        cc = ps.create_cost_center(db, company_id=comp.id, code="CC-S", name="Susp CC", allocated_budget=Decimal("100.00"))
+        req = PlacementRequest(
+            company_id=comp.id, unit_id="u-s", recruitment_request_id="rec-s",
+            candidate_employee_id="emp-s", candidate_revision_id="rev-s", cost_center_id=cc.id,
+            requested_by="req-s", start_at=now, end_at=now + timedelta(days=5),
+            reserved_amount=Decimal("50.00"), status="Approved",
+        )
+        db.add(req)
+        db.flush()
+        ag = PlacementAgreement(
+            placement_request_id=req.id, company_id=comp.id, candidate_employee_id="emp-s",
+            assignment_id="assign-s", status="Active", runtime_activation_authorized=False,
+        )
+        db.add(ag)
+        db.commit()
+
+        ag = lifecycle.activate_placement(db, placement_agreement_id=ag.id, company_id=comp.id, requested_by="req-s", approved_by="app-s")
+        assert lifecycle.check_runtime_authorized(db, company_id=comp.id, assignment_id="assign-s") is True
+
+        ag = lifecycle.suspend_placement(db, placement_agreement_id=ag.id, company_id=comp.id, actor_id="app-s", reason="Suspended")
+        assert ag.runtime_activation_authorized is False
+        assert lifecycle.check_runtime_authorized(db, company_id=comp.id, assignment_id="assign-s") is False
