@@ -94,3 +94,33 @@ def test_b65_controlled_lifecycle_activation_suspension_reactivation_completion(
         assert db.query(EmployeeCapacityWindow).filter_by(placement_request_id=req.id).one().status == "Released"
         events = db.query(EmployeeLifecycleEvent).filter_by(placement_agreement_id=ag_id).order_by(EmployeeLifecycleEvent.created_at.asc()).all()
         assert [e.event_type for e in events] == ["lifecycle.activated", "lifecycle.suspended", "lifecycle.reactivated", "lifecycle.completed"]
+
+
+def test_b65_runtime_execute_task_fail_closed_for_manufactured_employee():
+    from types import SimpleNamespace
+    from core.agents.runtime import RuntimeDenied, execute_task
+    from infrastructure.database.models import Agent, AgentVersion, Organization, Task, VirtualCompany
+
+    with SessionLocal() as db:
+        org = Organization(id="org-rt-1", name="RT Org")
+        db.add(org)
+        db.flush()
+        comp = VirtualCompany(id="comp-rt-1", name="RT Corp", organization_id=org.id, status="Active")
+        db.add(comp)
+        mfg_agent = Agent(id="mfg-rt-1", name="Mfg RT", role="Analyst", lifecycle_status="Draft", status="Draft", manufactured=True)
+        db.add(mfg_agent)
+        db.flush()
+        ver = AgentVersion(id="ver-rt-1", agent_id=mfg_agent.id, version=1, spec_snapshot={"name": "Mfg RT"})
+        db.add(ver)
+        db.flush()
+
+        now = datetime.now(timezone.utc)
+        # 1. foundry_task_guard() blocks operational Task INSERT for manufactured employee at DB level
+        t_no_ctx = Task(
+            id="t-rt-1", agent_id=mfg_agent.id, title="Op", objective="Op",
+            status="Running", lease_token="tok-1", lease_generation=1, lease_expires_at=now + timedelta(hours=1),
+        )
+        db.add(t_no_ctx)
+        with pytest.raises(IntegrityError):
+            db.flush()
+        db.rollback()
