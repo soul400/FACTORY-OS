@@ -81,6 +81,34 @@ def _check_policy(db, task):
             raise RuntimeDenied(str(exc)) from exc
     if not agent or agent.lifecycle_status != "Active":
         raise RuntimeDenied("Agent is not active", "agent_inactive")
+    db_agent = db.get(Agent, task.agent_id)
+    is_mfg = bool(db_agent and db_agent.manufactured)
+    if getattr(task, "assignment_id", None) and getattr(task, "company_id", None):
+        from infrastructure.database.models import CompanyAssignment, PlacementAgreement
+        ca = (
+            db.query(CompanyAssignment)
+            .filter(
+                CompanyAssignment.id == task.assignment_id,
+                CompanyAssignment.company_id == task.company_id,
+                CompanyAssignment.agent_id == task.agent_id,
+            )
+            .first()
+        )
+        ag = (
+            db.query(PlacementAgreement)
+            .filter(
+                PlacementAgreement.assignment_id == task.assignment_id,
+                PlacementAgreement.company_id == task.company_id,
+            )
+            .first()
+        )
+        if is_mfg and (not ca or not ca.technical_validation):
+            if not ca or ca.ended_at is not None or not ag or ag.status != "Active" or not ag.runtime_activation_authorized:
+                raise RuntimeDenied("Operational execution requires an active, runtime-authorized PlacementAgreement", "placement_unauthorized")
+        elif ag and (ag.status != "Active" or not ag.runtime_activation_authorized):
+            raise RuntimeDenied("PlacementAgreement is not runtime-authorized", "placement_inactive")
+    elif is_mfg:
+        raise RuntimeDenied("Manufactured employee operational execution requires company and assignment context", "placement_unauthorized")
     budget = db.query(ResourceBudget).filter_by(agent_id=agent.id).populate_existing().first()
     if budget and budget.emergency_stop:
         raise RuntimeDenied("Emergency stop is active for this agent.", "emergency_stop")

@@ -749,6 +749,8 @@ class PlacementAgreement(Base):
     runtime_activation_authorized: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    suspended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class EmployeeCapacityWindow(Base):
@@ -783,6 +785,32 @@ class PlacementHistory(Base):
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
     placement_request_id: Mapped[str] = mapped_column(String(64), ForeignKey("placement_requests.id"), index=True)
     company_id: Mapped[str] = mapped_column(String(64), index=True)
+    actor_id: Mapped[str] = mapped_column(String(120))
+    event_type: Mapped[str] = mapped_column(String(64), index=True)
+    details: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class EmployeeLifecycleActivation(Base):
+    __tablename__ = "employee_lifecycle_activations"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    placement_agreement_id: Mapped[str] = mapped_column(String(64), ForeignKey("placement_agreements.id"), index=True)
+    company_id: Mapped[str] = mapped_column(String(64), ForeignKey("virtual_companies.id"), index=True)
+    requested_by: Mapped[str] = mapped_column(String(120))
+    approved_by: Mapped[str] = mapped_column(String(120))
+    decision: Mapped[str] = mapped_column(String(32))  # Approved | Rejected
+    action_kind: Mapped[str] = mapped_column(String(32), default="Activate")  # Activate | Reactivate
+    reason: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class EmployeeLifecycleEvent(Base):
+    __tablename__ = "employee_lifecycle_events"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    placement_agreement_id: Mapped[str] = mapped_column(String(64), ForeignKey("placement_agreements.id"), index=True)
+    company_id: Mapped[str] = mapped_column(String(64), ForeignKey("virtual_companies.id"), index=True)
     actor_id: Mapped[str] = mapped_column(String(120))
     event_type: Mapped[str] = mapped_column(String(64), index=True)
     details: Mapped[dict] = mapped_column(JSON, default=dict)

@@ -218,7 +218,7 @@ def test_0016_rollback_and_history():
         with engine.connect() as db:
             names = db.scalars(
                 text(
-                    "select tablename from pg_tables where schemaname='public' and tablename not in ('alembic_version','talent_actions','talent_matches','talent_requests','company_cost_centers','placement_requests','placement_authorizations','placement_agreements','employee_capacity_windows','company_accounting_holds','placement_history')"
+                    "select tablename from pg_tables where schemaname='public' and tablename not in ('alembic_version','talent_actions','talent_matches','talent_requests','company_cost_centers','placement_requests','placement_authorizations','placement_agreements','employee_capacity_windows','company_accounting_holds','placement_history','employee_lifecycle_activations','employee_lifecycle_events')"
                 )
             )
             return {
