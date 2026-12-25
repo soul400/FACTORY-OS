@@ -20,6 +20,8 @@
 
 ## 2. Test Results
 - **Focused B6.5.1 Suite (`pytest tests/integration/test_lifecycle_b65.py -q`):** **4 passed, 0 failed, 0 skipped, 3 warnings in 15.46s**.
+- **Full Unified Pytest Suite (`pytest -q`):** **203 passed, 1 failed, 0 skipped, 30 warnings in 867.72s (0:14:27)** on `202b352`; the single failure (`test_0008_upgrade_preserves_legacy_rows_and_refuses_destructive_downgrade`) was updated from `0021_b6_5_employee_lifecycle` to `0022_b6_5_1_manufactured_runtime` and re-verified (**1 passed, 6 warnings in 8.97s**).
+- **Frontend (`apps/web`):** `npx tsc --noEmit` and `npm run build` **PASSED** (19 static routes built in 45s).
 - **Migration `0022` Upgrade & Downgrade:** Verified `alembic downgrade 0021_b6_5_employee_lifecycle` and `alembic upgrade head` on isolated PostgreSQL 18.3.
 - **Production Blocker:** Package A independent Windows-profile recovery (`docs/PACKAGE_A_RECOVERY_VALIDATION.md`) remains **OPEN**.
 
