@@ -341,16 +341,32 @@ def placement(db, assignment_id):
     return p
 
 
-def task_authority(db, task):
-    if getattr(task, "assignment_id", None) and getattr(task, "company_id", None):
-        from infrastructure.database.models import PlacementAgreement
-        if db.query(PlacementAgreement).filter(
+def operational_placement_agreement(db, task):
+    if (
+        not getattr(task, "assignment_id", None)
+        or not getattr(task, "company_id", None)
+        or getattr(task, "foundry_revision_id", None)
+        or getattr(task, "academy_activity_id", None)
+    ):
+        return None
+    from infrastructure.database.models import CompanyAssignment, PlacementAgreement
+    return (
+        db.query(PlacementAgreement)
+        .join(CompanyAssignment, CompanyAssignment.id == PlacementAgreement.assignment_id)
+        .filter(
             PlacementAgreement.assignment_id == task.assignment_id,
             PlacementAgreement.company_id == task.company_id,
             PlacementAgreement.status == "Active",
             PlacementAgreement.runtime_activation_authorized.is_(True),
-        ).first():
-            return None
+            CompanyAssignment.company_id == task.company_id,
+            CompanyAssignment.agent_id == task.agent_id,
+            CompanyAssignment.ended_at.is_(None),
+        )
+        .first()
+    )
+
+
+def task_authority(db, task):
     p = placement(db, task.assignment_id)
     actor = db.get(FactoryTaskAuthority, task.id)
     if not actor:
@@ -385,6 +401,8 @@ def digest_reference(db, ref):
 
 
 def reviewed_context(db, task, agent, execution_id=None):
+    if operational_placement_agreement(db, task) is not None:
+        return "", ""
     p = task_authority(db, task)
     ids = ancestors(db, p.unit_id)
     ids.append(task.assignment_id)
@@ -493,7 +511,8 @@ def validate_reference_uses(db, task):
 
 
 def model_policy(db, task, agent):
-    task_authority(db, task)
+    if operational_placement_agreement(db, task) is None:
+        task_authority(db, task)
     policy = db.get(FactoryModelPolicy, task.company_id)
     if (
         not policy

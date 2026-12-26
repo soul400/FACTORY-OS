@@ -12,7 +12,7 @@ from core.factory.models import (
     FactoryLedger,
     FactoryPrice,
 )
-from core.factory.service import placement, ancestors, is_internal, model_policy
+from core.factory.service import placement, ancestors, is_internal, model_policy, operational_placement_agreement
 
 
 def active_executions(db, unit_id, exclude=None):
@@ -41,7 +41,7 @@ def active_executions(db, unit_id, exclude=None):
 
 
 def reserve(db, task, execution_id, kind, tokens=0):
-    if not is_internal(db, task.company_id):
+    if not is_internal(db, task.company_id) or operational_placement_agreement(db, task) is not None:
         return None
     # Runtime already holds the fenced task lock. Preserve A's pending token and
     # iteration updates before populate_existing reloads authoritative ownership.

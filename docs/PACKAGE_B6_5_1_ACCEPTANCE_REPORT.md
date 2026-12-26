@@ -18,15 +18,21 @@
 - `tests/integration/test_lifecycle_b65.py`:
   - Added `test_b65_1_authorized_manufactured_operational_task_and_suspension` verifying pre-activation SQL denial (`IntegrityError`), post-activation operational `Task` insertion with `Agent.lifecycle_status == 'Draft'`, and suspension transitioning `Running` -> `CancellationRequested` + revoking runtime authorization.
 
-## 2. Test Results & Classification
-- **Focused B6.5.1 Suite (`pytest tests/integration/test_lifecycle_b65.py -q`):** **4 passed, 1 failed (`test_b65_1_e2e_worker_run_once_completes_manufactured_operational_task` — `execution_error`), 0 skipped**.
-  - **PASS:** Lifecycle transitions, `foundry_task_guard()` DB-level denial, suspension revoking runtime authorization, and pre-activation SQL denial + `Running -> CancellationRequested`.
-  - **FAIL / BLOCKED:** `run_once()` worker claim + `execute_task()` on `t-b651-worker-e2e` reached `execution_error` after passing `validation_agent()`, `task_authority()`, and `Analyze` permission checks.
-- **Full Unified Pytest Suite (`pytest -q`):** **203 passed, 1 failed (`test_0008` fixed and re-verified `1 passed` in `8.97s`), 0 skipped, 30 warnings in 867.72s (0:14:27)** on `202b352`.
+## 2. Root Cause Resolution & Execution Context Architecture
+- **Confirmed Original Exception:** `AttributeError: 'NoneType' object has no attribute 'unit_id'` at `core/factory/service.py:389` inside `reviewed_context(db, task, agent, execution_id)` (called from `core/agents/runtime.py:257` inside `execute_task()`), because `task_authority(db, task)` previously returned `None` for active `PlacementAgreement` rows.
+- **Files Corrected:**
+  - `core/factory/service.py`: Added `operational_placement_agreement(db, task)` (requiring `assignment_id`, `company_id`, no `foundry_revision_id`/`academy_activity_id`, `PlacementAgreement.status == 'Active'`, `runtime_activation_authorized == True`, `CompanyAssignment.ended_at IS NULL`, and matching `agent_id`). Removed the `return None` shortcut from `task_authority(db, task)`. Updated `reviewed_context()` to return `("", "")` for operational placements (preventing inheritance of internal factory memories/skills), and updated `model_policy()` to validate `FactoryModelPolicy` without requiring `FactoryTaskAuthority`.
+  - `core/factory/resources.py`: Updated `reserve()` to return `None` for `operational_placement_agreement(db, task)` so operational placements use `CompanyAccountingHold` rather than `FactoryBudget`/`FactoryPlacement`.
+
+## 3. Test Results & Classification
+- **Focused B6.5.1 Suite (`pytest tests/integration/test_lifecycle_b65.py -q`):** **5 passed, 0 failed, 0 skipped** in `20.73s` (including `test_b65_1_e2e_worker_run_once_completes_manufactured_operational_task`: `Queued -> Worker claim -> Lease acquisition -> Running -> Model invocation -> Completed`, with `Agent.lifecycle_status == 'Draft'`).
+- **Placement Suite (`pytest tests/integration/test_placement.py -q`):** **7 passed, 0 failed, 0 skipped** in `22.07s`.
+- **Full Unified Pytest Suite (`pytest -q`):** **205 passed, 0 failed, 0 skipped, 30 warnings** in `519.63s (0:08:39)`.
 - **Frontend (`apps/web`):** `npx tsc --noEmit` and `npm run build` **PASS** (19 static routes).
 - **Backup & Restore:** `pg_dump -Fc` and `pg_restore --no-owner --no-acl -1` on `0022_b6_5_1_manufactured_runtime` **PASS** (exit code `0`).
 - **Migration `0022` Upgrade & Downgrade:** **PASS** on isolated PostgreSQL 18.3.
 - **Production Blocker:** Package A independent Windows-profile recovery (`docs/PACKAGE_A_RECOVERY_VALIDATION.md`) remains **OPEN**.
 
-## 3. GO / NO-GO Recommendation
-- **BLOCKED — SPECIFIC UNRESOLVED EVIDENCE:** `test_b65_1_e2e_worker_run_once_completes_manufactured_operational_task` failed with `execution_error` during `execute_task()`.
+## 4. GO / NO-GO Recommendation
+- **DEVELOPMENT ACCEPTANCE: PASS** (`205 passed, 0 failed, 0 skipped`; E2E manufactured operational worker execution verified).
+- **PRODUCTION DEPLOYMENT:** Remains **BLOCKED** pending Package A independent Windows-profile recovery (`docs/PACKAGE_A_RECOVERY_VALIDATION.md`).
