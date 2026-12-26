@@ -815,3 +815,75 @@ class EmployeeLifecycleEvent(Base):
     event_type: Mapped[str] = mapped_column(String(64), index=True)
     details: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class EmployeeMobilityRequest(Base):
+    __tablename__ = "employee_mobility_requests"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    mobility_type: Mapped[str] = mapped_column(String(32), index=True)  # PermanentTransfer | TemporarySecondment
+    employee_id: Mapped[str] = mapped_column(String(64), index=True)
+    revision_id: Mapped[str] = mapped_column(String(64), ForeignKey("employee_revisions.id"), index=True)
+    source_company_id: Mapped[str] = mapped_column(String(64), ForeignKey("virtual_companies.id"), index=True)
+    source_assignment_id: Mapped[str] = mapped_column(String(64), ForeignKey("company_assignments.id"), index=True)
+    source_agreement_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("placement_agreements.id"), nullable=True)
+    destination_company_id: Mapped[str] = mapped_column(String(64), ForeignKey("virtual_companies.id"), index=True)
+    destination_unit_id: Mapped[str] = mapped_column(String(64), index=True)
+    destination_role: Mapped[str] = mapped_column(String(120))
+    destination_cost_center_id: Mapped[str] = mapped_column(String(64), ForeignKey("company_cost_centers.id"), index=True)
+    recruitment_request_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    reserved_amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal("0.00"))
+    capacity_share: Mapped[int] = mapped_column(Integer, default=1)
+    start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    end_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="PendingSourceApproval", index=True)
+    requested_by: Mapped[str] = mapped_column(String(120))
+    destination_assignment_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("company_assignments.id"), nullable=True)
+    destination_agreement_id: Mapped[str | None] = mapped_column(String(64), ForeignKey("placement_agreements.id"), nullable=True)
+    return_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class EmployeeMobilityApproval(Base):
+    __tablename__ = "employee_mobility_approvals"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    mobility_request_id: Mapped[str] = mapped_column(String(64), ForeignKey("employee_mobility_requests.id"), index=True)
+    company_id: Mapped[str] = mapped_column(String(64), ForeignKey("virtual_companies.id"), index=True)
+    side: Mapped[str] = mapped_column(String(16))  # Source | Destination
+    decision: Mapped[str] = mapped_column(String(16))  # Approved | Rejected
+    reviewer_id: Mapped[str] = mapped_column(String(120))
+    reason: Mapped[str] = mapped_column(Text, default="")
+    decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class EmployeeMobilityAgreement(Base):
+    __tablename__ = "employee_mobility_agreements"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    mobility_request_id: Mapped[str] = mapped_column(String(64), ForeignKey("employee_mobility_requests.id"), unique=True, index=True)
+    mobility_type: Mapped[str] = mapped_column(String(32))
+    employee_id: Mapped[str] = mapped_column(String(64), index=True)
+    revision_id: Mapped[str] = mapped_column(String(64), ForeignKey("employee_revisions.id"))
+    source_company_id: Mapped[str] = mapped_column(String(64), ForeignKey("virtual_companies.id"), index=True)
+    destination_company_id: Mapped[str] = mapped_column(String(64), ForeignKey("virtual_companies.id"), index=True)
+    start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    end_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="Active", index=True)  # Active | Extended | Returned | Completed | Revoked
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class EmployeeMobilityEvent(Base):
+    __tablename__ = "employee_mobility_events"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    mobility_request_id: Mapped[str] = mapped_column(String(64), ForeignKey("employee_mobility_requests.id"), index=True)
+    company_id: Mapped[str] = mapped_column(String(64), ForeignKey("virtual_companies.id"), index=True)
+    actor_id: Mapped[str] = mapped_column(String(120))
+    event_type: Mapped[str] = mapped_column(String(64), index=True)
+    from_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    to_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    details: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

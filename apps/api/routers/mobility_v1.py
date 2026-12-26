@@ -1,0 +1,235 @@
+"""B6.6 Controlled Employee Transfer & Secondment API."""
+
+from datetime import datetime
+from decimal import Decimal
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from core.mobility import service as mobility_service
+from infrastructure.database.models import CompanyMembership, EmployeeMobilityEvent, EmployeeMobilityRequest
+
+
+def require_company_role(db: Session, actor_id: str, company_id: str, allowed_roles: set[str]) -> None:
+    m = db.query(CompanyMembership).filter_by(company_id=company_id, user_id=actor_id).first()
+    if not m or m.role not in allowed_roles:
+        raise HTTPException(status_code=403, detail="Insufficient company permissions")
+from infrastructure.database.session import get_db
+
+router = APIRouter(prefix="/api/v1/mobility", tags=["mobility"])
+
+
+class MobilityCreateBody(BaseModel):
+    mobility_type: str
+    employee_id: str
+    revision_id: str
+    source_company_id: str
+    source_assignment_id: str
+    destination_company_id: str
+    destination_unit_id: str
+    destination_role: str
+    destination_cost_center_id: str
+    start_at: datetime
+    end_at: datetime | None = None
+    reserved_amount: Decimal = Decimal("0.00")
+    recruitment_request_id: str | None = None
+
+
+class MobilityDecisionBody(BaseModel):
+    company_id: str
+    decision: str
+    reason: str = ""
+
+
+class MobilityExtendBody(BaseModel):
+    company_id: str
+    new_end_at: datetime
+
+
+class MobilityReturnBody(BaseModel):
+    reason: str = "Scheduled return"
+
+
+@router.get("/requests")
+def list_mobility_requests(company_id: str, request: Request, db: Session = Depends(get_db)):
+    actor_id = getattr(request.state, "operator_id", None)
+    if not actor_id:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    require_company_role(db, actor_id, company_id, {"owner", "manager", "operator"})
+    rows = (
+        db.query(EmployeeMobilityRequest)
+        .filter(
+            (EmployeeMobilityRequest.source_company_id == company_id)
+            | (EmployeeMobilityRequest.destination_company_id == company_id)
+        )
+        .order_by(EmployeeMobilityRequest.created_at.desc())
+        .all()
+    )
+    return [
+        {
+            "id": r.id,
+            "mobility_type": r.mobility_type,
+            "employee_id": r.employee_id,
+            "revision_id": r.revision_id,
+            "source_company_id": r.source_company_id,
+            "destination_company_id": r.destination_company_id,
+            "destination_role": r.destination_role,
+            "status": r.status,
+            "start_at": r.start_at.isoformat(),
+            "end_at": r.end_at.isoformat() if r.end_at else None,
+        }
+        for r in rows
+    ]
+
+
+@router.post("/requests")
+def create_mobility_request(body: MobilityCreateBody, request: Request, db: Session = Depends(get_db)):
+    actor_id = getattr(request.state, "operator_id", None)
+    if not actor_id:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    require_company_role(db, actor_id, body.source_company_id, {"owner", "manager"})
+    try:
+        req = mobility_service.request_mobility(
+            db,
+            mobility_type=body.mobility_type,
+            employee_id=body.employee_id,
+            revision_id=body.revision_id,
+            source_company_id=body.source_company_id,
+            source_assignment_id=body.source_assignment_id,
+            destination_company_id=body.destination_company_id,
+            destination_unit_id=body.destination_unit_id,
+            destination_role=body.destination_role,
+            destination_cost_center_id=body.destination_cost_center_id,
+            requested_by=actor_id,
+            start_at=body.start_at,
+            end_at=body.end_at,
+            reserved_amount=body.reserved_amount,
+            recruitment_request_id=body.recruitment_request_id,
+        )
+        db.commit()
+        return {"id": req.id, "status": req.status}
+    except (ValueError, PermissionError) as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/requests/{request_id}/source-decision")
+def source_decision(request_id: str, body: MobilityDecisionBody, request: Request, db: Session = Depends(get_db)):
+    actor_id = getattr(request.state, "operator_id", None)
+    if not actor_id:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    require_company_role(db, actor_id, body.company_id, {"owner", "manager"})
+    try:
+        req = mobility_service.approve_source_mobility(
+            db,
+            mobility_request_id=request_id,
+            company_id=body.company_id,
+            reviewer_id=actor_id,
+            decision=body.decision,
+            reason=body.reason,
+        )
+        db.commit()
+        return {"id": req.id, "status": req.status}
+    except PermissionError as exc:
+        db.rollback()
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/requests/{request_id}/destination-decision")
+def destination_decision(request_id: str, body: MobilityDecisionBody, request: Request, db: Session = Depends(get_db)):
+    actor_id = getattr(request.state, "operator_id", None)
+    if not actor_id:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    require_company_role(db, actor_id, body.company_id, {"owner", "manager"})
+    try:
+        req = mobility_service.approve_destination_mobility(
+            db,
+            mobility_request_id=request_id,
+            company_id=body.company_id,
+            reviewer_id=actor_id,
+            decision=body.decision,
+            reason=body.reason,
+        )
+        db.commit()
+        return {"id": req.id, "status": req.status}
+    except PermissionError as exc:
+        db.rollback()
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/requests/{request_id}/execute")
+def execute_mobility(request_id: str, company_id: str, request: Request, db: Session = Depends(get_db)):
+    actor_id = getattr(request.state, "operator_id", None)
+    if not actor_id:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    require_company_role(db, actor_id, company_id, {"owner", "manager"})
+    try:
+        ag = mobility_service.execute_mobility(db, mobility_request_id=request_id, actor_id=actor_id)
+        db.commit()
+        return {"id": ag.id, "status": ag.status}
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/requests/{request_id}/extend")
+def extend_secondment(request_id: str, body: MobilityExtendBody, request: Request, db: Session = Depends(get_db)):
+    actor_id = getattr(request.state, "operator_id", None)
+    if not actor_id:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    require_company_role(db, actor_id, body.company_id, {"owner", "manager"})
+    try:
+        req = mobility_service.extend_secondment(
+            db, mobility_request_id=request_id, company_id=body.company_id, actor_id=actor_id, new_end_at=body.new_end_at
+        )
+        db.commit()
+        return {"id": req.id, "status": req.status, "end_at": req.end_at.isoformat() if req.end_at else None}
+    except (ValueError, PermissionError) as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/requests/{request_id}/return")
+def return_secondment(request_id: str, company_id: str, body: MobilityReturnBody, request: Request, db: Session = Depends(get_db)):
+    actor_id = getattr(request.state, "operator_id", None)
+    if not actor_id:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    require_company_role(db, actor_id, company_id, {"owner", "manager"})
+    try:
+        req = mobility_service.return_secondment(db, mobility_request_id=request_id, actor_id=actor_id, reason=body.reason)
+        db.commit()
+        return {"id": req.id, "status": req.status}
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/requests/{request_id}/history")
+def mobility_history(request_id: str, company_id: str, request: Request, db: Session = Depends(get_db)):
+    actor_id = getattr(request.state, "operator_id", None)
+    if not actor_id:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    require_company_role(db, actor_id, company_id, {"owner", "manager", "operator"})
+    events = (
+        db.query(EmployeeMobilityEvent)
+        .filter_by(mobility_request_id=request_id, company_id=company_id)
+        .order_by(EmployeeMobilityEvent.created_at.asc())
+        .all()
+    )
+    return [
+        {
+            "id": e.id,
+            "event_type": e.event_type,
+            "from_status": e.from_status,
+            "to_status": e.to_status,
+            "actor_id": e.actor_id,
+            "created_at": e.created_at.isoformat(),
+        }
+        for e in events
+    ]

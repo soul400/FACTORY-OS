@@ -1,0 +1,231 @@
+"""B6.6 Controlled Employee Transfer & Secondment integration tests."""
+
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+import pytest
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
+
+from core.mobility import service as mobility_service
+from core.placement import lifecycle, service as placement_service
+from infrastructure.database.models import (
+    Agent,
+    CompanyAssignment,
+    CompanyCostCenter,
+    CompanyMembership,
+    EmployeeMobilityApproval,
+    EmployeeMobilityEvent,
+    Organization,
+    PlacementAgreement,
+    Task,
+    User,
+    VirtualCompany,
+)
+from infrastructure.database.session import SessionLocal
+from test_governance_registry import isolated_clients  # noqa: F401
+
+
+def _setup_two_companies_and_employee(username: str):
+    from core.auth.service import bootstrap, hash_password
+    from test_recruitment import act, complete, prepared, client as rec_client
+    from test_workforce_foundry import client as b3_client
+
+    with SessionLocal() as db:
+        bootstrap(db, username, "GovPass123!")
+        db.commit()
+    assert rec_client.post("/api/v1/auth/login", json={"username": username, "password": "GovPass123!"}).status_code == 200
+    assert b3_client.post("/api/v1/auth/login", json={"username": username, "password": "GovPass123!"}).status_code == 200
+
+    env, url = prepared(qualified=True)
+    complete(env, url)
+    assert act(url, "Recommend", 5, env["reviewer"]).status_code == 200
+    rec_id = url.rsplit("/", 1)[-1]
+    now = datetime.now(timezone.utc)
+
+    with SessionLocal() as db:
+        tr_row = db.execute(text("SELECT company_id, unit_id FROM talent_requests WHERE id = :rid"), {"rid": rec_id}).one()
+        tm_row = db.execute(
+            text(
+                "SELECT m.employee, tp.revision_id FROM talent_matches m "
+                "JOIN talent_profiles tp ON tp.id = m.profile "
+                "WHERE m.request_id = :rid AND (m.result->>'eligible')::boolean = true LIMIT 1"
+            ),
+            {"rid": rec_id},
+        ).one()
+        comp_a_id, unit_a_id = tr_row[0], tr_row[1]
+        emp_id, rev_id = tm_row[0], tm_row[1]
+
+        db.execute(text("UPDATE company_assignments SET ended_at = now() WHERE company_id = :cid AND ended_at IS NULL"), {"cid": comp_a_id})
+        cc_a = placement_service.create_cost_center(db, company_id=comp_a_id, code="CC-MOB-A", name="Mob A", allocated_budget=Decimal("1000.00"))
+        req_a = placement_service.request_placement(
+            db, company_id=comp_a_id, unit_id=unit_a_id, recruitment_request_id=rec_id,
+            candidate_employee_id=emp_id, candidate_revision_id=rev_id, cost_center_id=cc_a.id,
+            requested_by="mob-req-a", start_at=now, end_at=now + timedelta(days=30), reserved_amount=Decimal("200.00"),
+        )
+        _, ag_a = placement_service.authorize_placement(
+            db, placement_request_id=req_a.id, company_id=comp_a_id, reviewer_id="mob-rev-a", decision="Approved"
+        )
+        ag_a = lifecycle.activate_placement(
+            db, placement_agreement_id=ag_a.id, company_id=comp_a_id, requested_by="mob-req-a", approved_by="mob-app-a"
+        )
+
+        org_b = Organization(name=f"Dest Org {username}")
+        db.add(org_b)
+        db.flush()
+        comp_b = VirtualCompany(name=f"Dest Sports Co {username}", organization_id=org_b.id, managed=True, status="Active")
+        db.add(comp_b)
+        db.flush()
+        unit_b_id = f"unit-b-{username}"
+        cc_b = placement_service.create_cost_center(db, company_id=comp_b.id, code="CC-MOB-B", name="Mob B", allocated_budget=Decimal("1000.00"))
+
+        u_mgr = User(username=f"{username}-mgr", display_name=f"{username} Manager", password_hash=hash_password("GovPass123!"), role="operator", is_active=True)
+        db.add(u_mgr)
+        db.flush()
+        db.add(CompanyMembership(company_id=comp_a_id, user_id=u_mgr.id, role="manager"))
+        db.add(CompanyMembership(company_id=comp_b.id, user_id=u_mgr.id, role="manager"))
+        db.commit()
+
+        return {
+            "comp_a_id": comp_a_id,
+            "unit_a_id": unit_a_id,
+            "assign_a_id": ag_a.assignment_id,
+            "ag_a_id": ag_a.id,
+            "comp_b_id": comp_b.id,
+            "unit_b_id": unit_b_id,
+            "cc_b_id": cc_b.id,
+            "emp_id": emp_id,
+            "rev_id": rev_id,
+            "mgr_username": u_mgr.username,
+        }
+
+
+def test_b66_permanent_transfer_e2e_isolation_and_fresh_activation(isolated_clients, monkeypatch):
+    from apps.worker.runner import run_once
+    from core.models.gateway import ModelGateway, ModelResponse
+
+    ctx = _setup_two_companies_and_employee("b66-perm-owner")
+    now = datetime.now(timezone.utc)
+
+    with SessionLocal() as db:
+        mob = mobility_service.request_mobility(
+            db,
+            mobility_type="PermanentTransfer",
+            employee_id=ctx["emp_id"],
+            revision_id=ctx["rev_id"],
+            source_company_id=ctx["comp_a_id"],
+            source_assignment_id=ctx["assign_a_id"],
+            destination_company_id=ctx["comp_b_id"],
+            destination_unit_id=ctx["unit_b_id"],
+            destination_role="Sports Analyst",
+            destination_cost_center_id=ctx["cc_b_id"],
+            requested_by="mob-requester",
+            start_at=now,
+            reserved_amount=Decimal("150.00"),
+        )
+        with pytest.raises(PermissionError, match="Self-approval"):
+            mobility_service.approve_source_mobility(
+                db, mobility_request_id=mob.id, company_id=ctx["comp_a_id"], reviewer_id="mob-requester", decision="Approved"
+            )
+        mobility_service.approve_source_mobility(
+            db, mobility_request_id=mob.id, company_id=ctx["comp_a_id"], reviewer_id="src-reviewer", decision="Approved"
+        )
+        mobility_service.approve_destination_mobility(
+            db, mobility_request_id=mob.id, company_id=ctx["comp_b_id"], reviewer_id="dst-reviewer", decision="Approved"
+        )
+        mob_ag = mobility_service.execute_mobility(db, mobility_request_id=mob.id, actor_id="mob-exec")
+        db.commit()
+
+        assert mob_ag.status == "Completed"
+        src_assign = db.get(CompanyAssignment, ctx["assign_a_id"])
+        assert src_assign.ended_at is not None
+        src_ag = db.get(PlacementAgreement, ctx["ag_a_id"])
+        assert src_ag.status == "Completed"
+        assert src_ag.runtime_activation_authorized is False
+
+        db.refresh(mob)
+        dest_ag = db.get(PlacementAgreement, mob.destination_agreement_id)
+        assert dest_ag.runtime_activation_authorized is False
+
+        dest_ag = lifecycle.activate_placement(
+            db, placement_agreement_id=dest_ag.id, company_id=ctx["comp_b_id"], requested_by="dest-req", approved_by="dest-app"
+        )
+        dest_assign = db.get(CompanyAssignment, dest_ag.assignment_id)
+        agent = db.get(Agent, dest_assign.agent_id)
+        assert agent.lifecycle_status == "Draft"
+
+        t = Task(
+            id="t-b66-perm-dest",
+            agent_id=agent.id,
+            company_id=ctx["comp_b_id"],
+            assignment_id=dest_assign.id,
+            title="Sports Summary",
+            objective="Analyze match",
+            status="Queued",
+            max_retries=0,
+        )
+        db.add(t)
+        db.commit()
+
+    def deterministic_generate(*args, **kwargs):
+        return ModelResponse("Destination match report", "qwen2.5:3b", "ollama", 10, 6, 1)
+
+    monkeypatch.setattr(ModelGateway, "generate", deterministic_generate)
+    assert run_once("b66-worker") is True
+
+    with SessionLocal() as db:
+        t_done = db.get(Task, "t-b66-perm-dest")
+        assert t_done.status == "Completed"
+        assert db.get(Agent, t_done.agent_id).lifecycle_status == "Draft"
+
+
+def test_b66_temporary_secondment_extend_return_and_immutability(isolated_clients):
+    ctx = _setup_two_companies_and_employee("b66-sec-owner")
+    now = datetime.now(timezone.utc)
+
+    with SessionLocal() as db:
+        mob = mobility_service.request_mobility(
+            db,
+            mobility_type="TemporarySecondment",
+            employee_id=ctx["emp_id"],
+            revision_id=ctx["rev_id"],
+            source_company_id=ctx["comp_a_id"],
+            source_assignment_id=ctx["assign_a_id"],
+            destination_company_id=ctx["comp_b_id"],
+            destination_unit_id=ctx["unit_b_id"],
+            destination_role="Guest Editor",
+            destination_cost_center_id=ctx["cc_b_id"],
+            requested_by="sec-req",
+            start_at=now,
+            end_at=now + timedelta(days=7),
+            reserved_amount=Decimal("100.00"),
+        )
+        mobility_service.approve_source_mobility(
+            db, mobility_request_id=mob.id, company_id=ctx["comp_a_id"], reviewer_id="sec-src-rev", decision="Approved"
+        )
+        mobility_service.approve_destination_mobility(
+            db, mobility_request_id=mob.id, company_id=ctx["comp_b_id"], reviewer_id="sec-dst-rev", decision="Approved"
+        )
+        mob_ag = mobility_service.execute_mobility(db, mobility_request_id=mob.id, actor_id="sec-exec")
+        db.commit()
+
+        assert mob_ag.status == "Active"
+        src_ag = db.get(PlacementAgreement, ctx["ag_a_id"])
+        assert src_ag.status == "Suspended"
+        assert src_ag.runtime_activation_authorized is False
+
+        mobility_service.extend_secondment(
+            db, mobility_request_id=mob.id, company_id=ctx["comp_b_id"], actor_id="sec-dst-rev", new_end_at=now + timedelta(days=14)
+        )
+        mobility_service.return_secondment(db, mobility_request_id=mob.id, actor_id="sec-src-rev", reason="Early return")
+        db.commit()
+
+        db.refresh(mob)
+        assert mob.status == "Returned"
+        with pytest.raises(ValueError, match="Cannot return secondment"):
+            mobility_service.return_secondment(db, mobility_request_id=mob.id, actor_id="sec-src-rev", reason="Duplicate")
+
+        ev = db.query(EmployeeMobilityEvent).filter_by(mobility_request_id=mob.id).first()
+        ev.event_type = "tampered"
+        with pytest.raises(IntegrityError):
+            db.flush()
+        db.rollback()

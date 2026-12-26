@@ -1,0 +1,561 @@
+"""B6.6 Controlled Employee Transfer & Secondment service."""
+
+from datetime import datetime, timezone
+from decimal import Decimal
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from infrastructure.database.models import (
+    CompanyAccountingHold,
+    CompanyAssignment,
+    CompanyCostCenter,
+    EmployeeCapacityWindow,
+    EmployeeMobilityAgreement,
+    EmployeeMobilityApproval,
+    EmployeeMobilityEvent,
+    EmployeeMobilityRequest,
+    PlacementAgreement,
+    PlacementAuthorization,
+    PlacementRequest,
+    Task,
+)
+from core.workforce.models import EmployeeRevision
+
+OPEN_MOBILITY_STATUSES = {
+    "Draft",
+    "PendingSourceApproval",
+    "PendingDestinationApproval",
+    "PendingQualification",
+    "Approved",
+    "Scheduled",
+    "InProgress",
+}
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _lock_employee(db: Session, employee_id: str) -> None:
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"mobility:{employee_id}"})
+
+
+def _log_event(
+    db: Session,
+    *,
+    mobility_request_id: str,
+    company_id: str,
+    actor_id: str,
+    event_type: str,
+    from_status: str | None = None,
+    to_status: str | None = None,
+    details: dict | None = None,
+) -> EmployeeMobilityEvent:
+    ev = EmployeeMobilityEvent(
+        mobility_request_id=mobility_request_id,
+        company_id=company_id,
+        actor_id=actor_id,
+        event_type=event_type,
+        from_status=from_status,
+        to_status=to_status,
+        details=details or {},
+    )
+    db.add(ev)
+    return ev
+
+
+def evaluate_qualification_gaps(
+    db: Session,
+    *,
+    employee_id: str,
+    revision_id: str,
+    destination_company_id: str,
+    destination_role: str,
+) -> dict:
+    rev = db.get(EmployeeRevision, revision_id)
+    gaps: list[str] = []
+    if not rev or rev.employee_id != employee_id:
+        gaps.append("employee_revision_mismatch")
+    elif rev.state != "TechnicallyValidated":
+        gaps.append(f"revision_state_{rev.state}")
+    return {
+        "eligible": len(gaps) == 0,
+        "employee_id": employee_id,
+        "revision_id": revision_id,
+        "destination_company_id": destination_company_id,
+        "destination_role": destination_role,
+        "gaps": gaps,
+        "recommended_programs": ["academy.core.requalification"] if gaps else [],
+    }
+
+
+def _drain_assignment_tasks(db: Session, assignment_id: str, company_id: str) -> None:
+    now = _utcnow()
+    db.query(Task).filter(
+        Task.assignment_id == assignment_id,
+        Task.company_id == company_id,
+        Task.status.in_(["Queued", "WaitingApproval"]),
+    ).update(
+        {
+            Task.status: "Cancelled",
+            Task.failure_category: "cancelled",
+            Task.completed_at: now,
+        },
+        synchronize_session=False,
+    )
+    db.query(Task).filter(
+        Task.assignment_id == assignment_id,
+        Task.company_id == company_id,
+        Task.status == "Running",
+    ).update(
+        {Task.status: "CancellationRequested"},
+        synchronize_session=False,
+    )
+
+
+def request_mobility(
+    db: Session,
+    *,
+    mobility_type: str,
+    employee_id: str,
+    revision_id: str,
+    source_company_id: str,
+    source_assignment_id: str,
+    destination_company_id: str,
+    destination_unit_id: str,
+    destination_role: str,
+    destination_cost_center_id: str,
+    requested_by: str,
+    start_at: datetime,
+    end_at: datetime | None = None,
+    reserved_amount: Decimal = Decimal("0.00"),
+    recruitment_request_id: str | None = None,
+) -> EmployeeMobilityRequest:
+    if mobility_type not in {"PermanentTransfer", "TemporarySecondment"}:
+        raise ValueError("Invalid mobility_type")
+    if source_company_id == destination_company_id:
+        raise ValueError("Source and destination companies must differ")
+    if mobility_type == "TemporarySecondment" and (end_at is None or end_at <= start_at):
+        raise ValueError("TemporarySecondment requires end_at > start_at")
+    if reserved_amount < Decimal("0.00"):
+        raise ValueError("reserved_amount must be non-negative")
+
+    _lock_employee(db, employee_id)
+
+    existing_open = (
+        db.query(EmployeeMobilityRequest)
+        .filter(
+            EmployeeMobilityRequest.employee_id == employee_id,
+            EmployeeMobilityRequest.status.in_(OPEN_MOBILITY_STATUSES),
+        )
+        .first()
+    )
+    if existing_open:
+        raise ValueError("Employee already has an open mobility request")
+
+    src_assign = db.get(CompanyAssignment, source_assignment_id)
+    if not src_assign or src_assign.company_id != source_company_id or src_assign.ended_at is not None:
+        raise ValueError("Active source assignment not found")
+
+    qual = evaluate_qualification_gaps(
+        db,
+        employee_id=employee_id,
+        revision_id=revision_id,
+        destination_company_id=destination_company_id,
+        destination_role=destination_role,
+    )
+    if not qual["eligible"]:
+        raise ValueError(f"Destination qualification gaps: {','.join(qual['gaps'])}")
+
+    src_ag = (
+        db.query(PlacementAgreement)
+        .filter(
+            PlacementAgreement.assignment_id == source_assignment_id,
+            PlacementAgreement.company_id == source_company_id,
+        )
+        .first()
+    )
+
+    req = EmployeeMobilityRequest(
+        mobility_type=mobility_type,
+        employee_id=employee_id,
+        revision_id=revision_id,
+        source_company_id=source_company_id,
+        source_assignment_id=source_assignment_id,
+        source_agreement_id=src_ag.id if src_ag else None,
+        destination_company_id=destination_company_id,
+        destination_unit_id=destination_unit_id,
+        destination_role=destination_role,
+        destination_cost_center_id=destination_cost_center_id,
+        recruitment_request_id=recruitment_request_id,
+        reserved_amount=reserved_amount,
+        start_at=start_at,
+        end_at=end_at,
+        status="PendingSourceApproval",
+        requested_by=requested_by,
+    )
+    db.add(req)
+    db.flush()
+    _log_event(
+        db,
+        mobility_request_id=req.id,
+        company_id=source_company_id,
+        actor_id=requested_by,
+        event_type="mobility.requested",
+        from_status=None,
+        to_status=req.status,
+        details={"mobility_type": mobility_type, "destination_company_id": destination_company_id},
+    )
+    db.flush()
+    return req
+
+
+def approve_source_mobility(
+    db: Session,
+    *,
+    mobility_request_id: str,
+    company_id: str,
+    reviewer_id: str,
+    decision: str,
+    reason: str = "",
+) -> EmployeeMobilityRequest:
+    req = db.get(EmployeeMobilityRequest, mobility_request_id)
+    if not req or req.source_company_id != company_id:
+        raise PermissionError("Source company mismatch")
+    if req.status != "PendingSourceApproval":
+        raise ValueError(f"Cannot decide source approval from status {req.status}")
+    if reviewer_id == req.requested_by:
+        raise PermissionError("Self-approval is prohibited")
+    if decision not in {"Approved", "Rejected"}:
+        raise ValueError("Invalid decision")
+
+    _lock_employee(db, req.employee_id)
+    db.add(
+        EmployeeMobilityApproval(
+            mobility_request_id=req.id,
+            company_id=company_id,
+            side="Source",
+            decision=decision,
+            reviewer_id=reviewer_id,
+            reason=reason,
+        )
+    )
+    old_status = req.status
+    req.status = "PendingDestinationApproval" if decision == "Approved" else "Rejected"
+    req.updated_at = _utcnow()
+    _log_event(
+        db,
+        mobility_request_id=req.id,
+        company_id=company_id,
+        actor_id=reviewer_id,
+        event_type=f"mobility.source_{decision.lower()}",
+        from_status=old_status,
+        to_status=req.status,
+        details={"reason": reason},
+    )
+    db.flush()
+    return req
+
+
+def approve_destination_mobility(
+    db: Session,
+    *,
+    mobility_request_id: str,
+    company_id: str,
+    reviewer_id: str,
+    decision: str,
+    reason: str = "",
+) -> EmployeeMobilityRequest:
+    req = db.get(EmployeeMobilityRequest, mobility_request_id)
+    if not req or req.destination_company_id != company_id:
+        raise PermissionError("Destination company mismatch")
+    if req.status != "PendingDestinationApproval":
+        raise ValueError(f"Cannot decide destination approval from status {req.status}")
+    if reviewer_id == req.requested_by:
+        raise PermissionError("Self-approval is prohibited")
+    if decision not in {"Approved", "Rejected"}:
+        raise ValueError("Invalid decision")
+
+    _lock_employee(db, req.employee_id)
+
+    if decision == "Approved" and req.reserved_amount > Decimal("0.00"):
+        cc = db.get(CompanyCostCenter, req.destination_cost_center_id)
+        if not cc or cc.company_id != req.destination_company_id:
+            raise ValueError("Destination cost center not found")
+        if (cc.allocated_budget - cc.reserved_budget) < req.reserved_amount:
+            raise ValueError("Insufficient destination cost center budget")
+
+    db.add(
+        EmployeeMobilityApproval(
+            mobility_request_id=req.id,
+            company_id=company_id,
+            side="Destination",
+            decision=decision,
+            reviewer_id=reviewer_id,
+            reason=reason,
+        )
+    )
+    old_status = req.status
+    req.status = "Approved" if decision == "Approved" else "Rejected"
+    req.updated_at = _utcnow()
+    _log_event(
+        db,
+        mobility_request_id=req.id,
+        company_id=company_id,
+        actor_id=reviewer_id,
+        event_type=f"mobility.destination_{decision.lower()}",
+        from_status=old_status,
+        to_status=req.status,
+        details={"reason": reason},
+    )
+    db.flush()
+    return req
+
+
+def execute_mobility(db: Session, *, mobility_request_id: str, actor_id: str) -> EmployeeMobilityAgreement:
+    req = db.get(EmployeeMobilityRequest, mobility_request_id)
+    if not req:
+        raise ValueError("Mobility request not found")
+    if req.status not in {"Approved", "Scheduled"}:
+        raise ValueError(f"Cannot execute mobility from status {req.status}")
+
+    _lock_employee(db, req.employee_id)
+    now = _utcnow()
+    rev = db.get(EmployeeRevision, req.revision_id)
+    if not rev or rev.state != "TechnicallyValidated":
+        raise ValueError("Employee revision is not TechnicallyValidated")
+
+    # 1. Drain source tasks and suspend/close source placement & assignment
+    _drain_assignment_tasks(db, req.source_assignment_id, req.source_company_id)
+    src_assign = db.get(CompanyAssignment, req.source_assignment_id)
+    src_ag = db.get(PlacementAgreement, req.source_agreement_id) if req.source_agreement_id else None
+
+    if req.mobility_type == "PermanentTransfer":
+        if src_assign and src_assign.ended_at is None:
+            src_assign.ended_at = now
+        if src_ag:
+            src_ag.status = "Completed"
+            src_ag.runtime_activation_authorized = False
+            src_ag.updated_at = now
+            db.query(CompanyAccountingHold).filter(
+                CompanyAccountingHold.placement_request_id == src_ag.placement_request_id,
+                CompanyAccountingHold.status == "Held",
+            ).update({CompanyAccountingHold.status: "Released", CompanyAccountingHold.released_at: now}, synchronize_session=False)
+            db.query(EmployeeCapacityWindow).filter(
+                EmployeeCapacityWindow.placement_request_id == src_ag.placement_request_id,
+                EmployeeCapacityWindow.status == "Reserved",
+            ).update({EmployeeCapacityWindow.status: "Released"}, synchronize_session=False)
+    else:
+        # TemporarySecondment: suspend source runtime authorization
+        if src_ag:
+            src_ag.status = "Suspended"
+            src_ag.runtime_activation_authorized = False
+            src_ag.updated_at = now
+
+    # 2. Create destination placement + assignment (Draft/unactivated runtime)
+    dest_cc = db.get(CompanyCostCenter, req.destination_cost_center_id)
+    if req.reserved_amount > Decimal("0.00"):
+        if not dest_cc or (dest_cc.allocated_budget - dest_cc.reserved_budget) < req.reserved_amount:
+            raise ValueError("Insufficient destination budget")
+        dest_cc.reserved_budget += req.reserved_amount
+
+    dest_req = PlacementRequest(
+        company_id=req.destination_company_id,
+        unit_id=req.destination_unit_id,
+        recruitment_request_id=req.recruitment_request_id or f"mobility-{req.id}",
+        candidate_employee_id=req.employee_id,
+        candidate_revision_id=req.revision_id,
+        cost_center_id=req.destination_cost_center_id,
+        requested_by=req.requested_by,
+        start_at=req.start_at,
+        end_at=req.end_at or (req.start_at.replace(year=req.start_at.year + 10)),
+        reserved_amount=req.reserved_amount,
+        status="Approved",
+    )
+    db.add(dest_req)
+    db.flush()
+
+    if req.reserved_amount > Decimal("0.00"):
+        db.add(
+            CompanyAccountingHold(
+                company_id=req.destination_company_id,
+                cost_center_id=req.destination_cost_center_id,
+                placement_request_id=dest_req.id,
+                amount=req.reserved_amount,
+                status="Held",
+            )
+        )
+    db.add(
+        EmployeeCapacityWindow(
+            candidate_employee_id=req.employee_id,
+            company_id=req.destination_company_id,
+            placement_request_id=dest_req.id,
+            start_at=dest_req.start_at,
+            end_at=dest_req.end_at,
+            status="Reserved",
+        )
+    )
+
+    db.add(
+        PlacementAuthorization(
+            placement_request_id=dest_req.id,
+            reviewer_id=actor_id,
+            decision="Approved",
+            reason=f"B6.6 {req.mobility_type}",
+        )
+    )
+    db.flush()
+
+    dest_ag = PlacementAgreement(
+        placement_request_id=dest_req.id,
+        company_id=req.destination_company_id,
+        candidate_employee_id=req.employee_id,
+        assignment_id=None,
+        status="Active",
+        runtime_activation_authorized=False,
+    )
+    db.add(dest_ag)
+    db.flush()
+
+    dest_assign = CompanyAssignment(
+        company_id=req.destination_company_id,
+        agent_id=rev.agent_id,
+        version_id=rev.agent_version_id,
+        role=req.destination_role,
+        technical_validation=False,
+        placement_agreement_id=dest_ag.id,
+        permission_classes=["Read", "Analyze"],
+    )
+    db.add(dest_assign)
+    db.flush()
+
+    dest_ag.assignment_id = dest_assign.id
+
+    old_status = req.status
+    req.destination_assignment_id = dest_assign.id
+    req.destination_agreement_id = dest_ag.id
+    req.status = "Completed" if req.mobility_type == "PermanentTransfer" else "InProgress"
+    req.updated_at = now
+
+    mob_ag = EmployeeMobilityAgreement(
+        mobility_request_id=req.id,
+        mobility_type=req.mobility_type,
+        employee_id=req.employee_id,
+        revision_id=req.revision_id,
+        source_company_id=req.source_company_id,
+        destination_company_id=req.destination_company_id,
+        start_at=req.start_at,
+        end_at=req.end_at,
+        status="Completed" if req.mobility_type == "PermanentTransfer" else "Active",
+    )
+    db.add(mob_ag)
+    _log_event(
+        db,
+        mobility_request_id=req.id,
+        company_id=req.destination_company_id,
+        actor_id=actor_id,
+        event_type="mobility.executed",
+        from_status=old_status,
+        to_status=req.status,
+        details={"destination_assignment_id": dest_assign.id, "destination_agreement_id": dest_ag.id},
+    )
+    db.flush()
+    return mob_ag
+
+
+def extend_secondment(
+    db: Session,
+    *,
+    mobility_request_id: str,
+    company_id: str,
+    actor_id: str,
+    new_end_at: datetime,
+) -> EmployeeMobilityRequest:
+    req = db.get(EmployeeMobilityRequest, mobility_request_id)
+    if not req or req.mobility_type != "TemporarySecondment":
+        raise ValueError("TemporarySecondment request not found")
+    if req.status != "InProgress":
+        raise ValueError(f"Cannot extend secondment in status {req.status}")
+    if req.destination_company_id != company_id and req.source_company_id != company_id:
+        raise PermissionError("Company not authorized to extend secondment")
+    if req.end_at and new_end_at <= req.end_at:
+        raise ValueError("new_end_at must be after current end_at")
+
+    _lock_employee(db, req.employee_id)
+    req.end_at = new_end_at
+    req.updated_at = _utcnow()
+    mob_ag = db.query(EmployeeMobilityAgreement).filter_by(mobility_request_id=req.id).first()
+    if mob_ag:
+        mob_ag.end_at = new_end_at
+        mob_ag.status = "Extended"
+        mob_ag.updated_at = _utcnow()
+    _log_event(
+        db,
+        mobility_request_id=req.id,
+        company_id=company_id,
+        actor_id=actor_id,
+        event_type="mobility.extended",
+        from_status="InProgress",
+        to_status="InProgress",
+        details={"new_end_at": new_end_at.isoformat()},
+    )
+    db.flush()
+    return req
+
+
+def return_secondment(
+    db: Session,
+    *,
+    mobility_request_id: str,
+    actor_id: str,
+    reason: str = "Scheduled return",
+) -> EmployeeMobilityRequest:
+    req = db.get(EmployeeMobilityRequest, mobility_request_id)
+    if not req or req.mobility_type != "TemporarySecondment":
+        raise ValueError("TemporarySecondment request not found")
+    if req.status != "InProgress":
+        raise ValueError(f"Cannot return secondment from status {req.status}")
+
+    _lock_employee(db, req.employee_id)
+    now = _utcnow()
+
+    if req.destination_assignment_id:
+        _drain_assignment_tasks(db, req.destination_assignment_id, req.destination_company_id)
+        dest_assign = db.get(CompanyAssignment, req.destination_assignment_id)
+        if dest_assign and dest_assign.ended_at is None:
+            dest_assign.ended_at = now
+    if req.destination_agreement_id:
+        dest_ag = db.get(PlacementAgreement, req.destination_agreement_id)
+        if dest_ag:
+            dest_ag.status = "Completed"
+            dest_ag.runtime_activation_authorized = False
+            dest_ag.updated_at = now
+            db.query(CompanyAccountingHold).filter(
+                CompanyAccountingHold.placement_request_id == dest_ag.placement_request_id,
+                CompanyAccountingHold.status == "Held",
+            ).update({CompanyAccountingHold.status: "Released", CompanyAccountingHold.released_at: now}, synchronize_session=False)
+            db.query(EmployeeCapacityWindow).filter(
+                EmployeeCapacityWindow.placement_request_id == dest_ag.placement_request_id,
+                EmployeeCapacityWindow.status == "Reserved",
+            ).update({EmployeeCapacityWindow.status: "Released"}, synchronize_session=False)
+
+    mob_ag = db.query(EmployeeMobilityAgreement).filter_by(mobility_request_id=req.id).first()
+    if mob_ag:
+        mob_ag.status = "Returned"
+        mob_ag.updated_at = now
+
+    req.status = "Returned"
+    req.return_reason = reason
+    req.updated_at = now
+    _log_event(
+        db,
+        mobility_request_id=req.id,
+        company_id=req.source_company_id,
+        actor_id=actor_id,
+        event_type="mobility.returned",
+        from_status="InProgress",
+        to_status="Returned",
+        details={"reason": reason},
+    )
+    db.flush()
+    return req
