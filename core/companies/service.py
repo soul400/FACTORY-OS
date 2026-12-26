@@ -80,9 +80,17 @@ def effective_agent(db, task, live_agent, limits=None):
     ):
         raise ScopeDenied("Invalid or inactive company execution context")
     if company.scope_kind == 'INTERNAL_FACTORY' and getattr(task, 'id', None):
-        from core.factory.service import task_authority, validate_reference_uses
-        task_authority(db,task)
-        validate_reference_uses(db,task)
+        from infrastructure.database.models import PlacementAgreement
+        has_placement_auth = db.query(PlacementAgreement).filter(
+            PlacementAgreement.assignment_id == task.assignment_id,
+            PlacementAgreement.company_id == task.company_id,
+            PlacementAgreement.status == "Active",
+            PlacementAgreement.runtime_activation_authorized.is_(True),
+        ).first()
+        if not has_placement_auth:
+            from core.factory.service import task_authority, validate_reference_uses
+            task_authority(db,task)
+            validate_reference_uses(db,task)
     spec = version.spec_snapshot or {}
     tools = sorted(
         set(row.allowed_tools)

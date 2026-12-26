@@ -342,6 +342,15 @@ def placement(db, assignment_id):
 
 
 def task_authority(db, task):
+    if getattr(task, "assignment_id", None) and getattr(task, "company_id", None):
+        from infrastructure.database.models import PlacementAgreement
+        if db.query(PlacementAgreement).filter(
+            PlacementAgreement.assignment_id == task.assignment_id,
+            PlacementAgreement.company_id == task.company_id,
+            PlacementAgreement.status == "Active",
+            PlacementAgreement.runtime_activation_authorized.is_(True),
+        ).first():
+            return None
     p = placement(db, task.assignment_id)
     actor = db.get(FactoryTaskAuthority, task.id)
     if not actor:

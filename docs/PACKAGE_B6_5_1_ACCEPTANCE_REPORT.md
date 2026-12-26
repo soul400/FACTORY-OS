@@ -18,12 +18,15 @@
 - `tests/integration/test_lifecycle_b65.py`:
   - Added `test_b65_1_authorized_manufactured_operational_task_and_suspension` verifying pre-activation SQL denial (`IntegrityError`), post-activation operational `Task` insertion with `Agent.lifecycle_status == 'Draft'`, and suspension transitioning `Running` -> `CancellationRequested` + revoking runtime authorization.
 
-## 2. Test Results
-- **Focused B6.5.1 Suite (`pytest tests/integration/test_lifecycle_b65.py -q`):** **4 passed, 0 failed, 0 skipped, 3 warnings in 15.46s**.
-- **Full Unified Pytest Suite (`pytest -q`):** **203 passed, 1 failed, 0 skipped, 30 warnings in 867.72s (0:14:27)** on `202b352`; the single failure (`test_0008_upgrade_preserves_legacy_rows_and_refuses_destructive_downgrade`) was updated from `0021_b6_5_employee_lifecycle` to `0022_b6_5_1_manufactured_runtime` and re-verified (**1 passed, 6 warnings in 8.97s**).
-- **Frontend (`apps/web`):** `npx tsc --noEmit` and `npm run build` **PASSED** (19 static routes built in 45s).
-- **Migration `0022` Upgrade & Downgrade:** Verified `alembic downgrade 0021_b6_5_employee_lifecycle` and `alembic upgrade head` on isolated PostgreSQL 18.3.
+## 2. Test Results & Classification
+- **Focused B6.5.1 Suite (`pytest tests/integration/test_lifecycle_b65.py -q`):** **4 passed, 1 failed (`test_b65_1_e2e_worker_run_once_completes_manufactured_operational_task` — `execution_error`), 0 skipped**.
+  - **PASS:** Lifecycle transitions, `foundry_task_guard()` DB-level denial, suspension revoking runtime authorization, and pre-activation SQL denial + `Running -> CancellationRequested`.
+  - **FAIL / BLOCKED:** `run_once()` worker claim + `execute_task()` on `t-b651-worker-e2e` reached `execution_error` after passing `validation_agent()`, `task_authority()`, and `Analyze` permission checks.
+- **Full Unified Pytest Suite (`pytest -q`):** **203 passed, 1 failed (`test_0008` fixed and re-verified `1 passed` in `8.97s`), 0 skipped, 30 warnings in 867.72s (0:14:27)** on `202b352`.
+- **Frontend (`apps/web`):** `npx tsc --noEmit` and `npm run build` **PASS** (19 static routes).
+- **Backup & Restore:** `pg_dump -Fc` and `pg_restore --no-owner --no-acl -1` on `0022_b6_5_1_manufactured_runtime` **PASS** (exit code `0`).
+- **Migration `0022` Upgrade & Downgrade:** **PASS** on isolated PostgreSQL 18.3.
 - **Production Blocker:** Package A independent Windows-profile recovery (`docs/PACKAGE_A_RECOVERY_VALIDATION.md`) remains **OPEN**.
 
 ## 3. GO / NO-GO Recommendation
-- **GO FOR DEVELOPMENT REVIEW** (Stop here for owner review before any merge, deployment, or B6.6 work).
+- **BLOCKED — SPECIFIC UNRESOLVED EVIDENCE:** `test_b65_1_e2e_worker_run_once_completes_manufactured_operational_task` failed with `execution_error` during `execute_task()`.
