@@ -31,7 +31,7 @@
 ## 3. Test Results & Classification
 - **Focused B6.5.1 Suite (`pytest tests/integration/test_lifecycle_b65.py -q`):** **7 passed, 0 failed, 0 skipped** in `164.71s` (including `test_b65_1_e2e_worker_run_once_completes_manufactured_operational_task`, `test_b65_1_operational_accounting_hold_required_for_execution`, and `test_b65_1_terminal_cancellation_after_suspension`).
 - **Placement Suite (`pytest tests/integration/test_placement.py -q`):** **7 passed, 0 failed, 0 skipped** in `72.64s`.
-- **Full Unified Pytest Suite (`pytest -q`):** **206 passed, 1 failed (`test_0008` outdated head assertion `0022` -> updated to `0023_b6_5_1_terminal_cancel` and re-verified `1 passed` in `3.32s`), 0 skipped, 30 warnings** in `1837.12s`.
+- **Full Unified Pytest Suite (`pytest -q` on `57c75f086ba8b5b0a6d9f3f2cc172cc2382c154a`):** **207 passed, 0 failed, 0 skipped, 30 warnings** in `1064.11s (0:17:44)`.
 - **Frontend (`apps/web`):** `npx tsc --noEmit` and `npm run build` **PASS** (19 static routes).
 - **Backup & Restore:** `pg_dump -Fc` and `pg_restore --no-owner --no-acl -1` on `0022_b6_5_1_manufactured_runtime` **PASS** (exit code `0`).
 - **Migration `0023` Upgrade & Downgrade:** **PASS** on isolated PostgreSQL 18.3.
