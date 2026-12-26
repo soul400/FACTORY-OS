@@ -79,10 +79,9 @@ def _check_policy(db, task):
                 agent = validation_agent(db, task, agent)
         except ScopeDenied as exc:
             raise RuntimeDenied(str(exc)) from exc
-    if not agent or agent.lifecycle_status != "Active":
-        raise RuntimeDenied("Agent is not active", "agent_inactive")
     db_agent = db.get(Agent, task.agent_id)
     is_mfg = bool(db_agent and db_agent.manufactured)
+    is_mfg_operational = False
     if getattr(task, "assignment_id", None) and getattr(task, "company_id", None):
         from infrastructure.database.models import CompanyAssignment, PlacementAgreement
         ca = (
@@ -105,10 +104,13 @@ def _check_policy(db, task):
         if is_mfg and (not ca or not ca.technical_validation):
             if not ca or ca.ended_at is not None or not ag or ag.status != "Active" or not ag.runtime_activation_authorized:
                 raise RuntimeDenied("Operational execution requires an active, runtime-authorized PlacementAgreement", "placement_unauthorized")
+            is_mfg_operational = True
         elif ag and (ag.status != "Active" or not ag.runtime_activation_authorized):
             raise RuntimeDenied("PlacementAgreement is not runtime-authorized", "placement_inactive")
     elif is_mfg:
         raise RuntimeDenied("Manufactured employee operational execution requires company and assignment context", "placement_unauthorized")
+    if not is_mfg_operational and (not agent or agent.lifecycle_status != "Active"):
+        raise RuntimeDenied("Agent is not active", "agent_inactive")
     budget = db.query(ResourceBudget).filter_by(agent_id=agent.id).populate_existing().first()
     if budget and budget.emergency_stop:
         raise RuntimeDenied("Emergency stop is active for this agent.", "emergency_stop")

@@ -12,7 +12,7 @@ from core.factory.models import (
     FactoryLedger,
     FactoryPrice,
 )
-from core.factory.service import placement, ancestors, is_internal, model_policy
+from core.factory.service import placement, ancestors, is_internal, model_policy, operational_placement_agreement
 
 
 def active_executions(db, unit_id, exclude=None):
@@ -41,6 +41,26 @@ def active_executions(db, unit_id, exclude=None):
 
 
 def reserve(db, task, execution_id, kind, tokens=0):
+    op_ag = operational_placement_agreement(db, task)
+    if op_ag is not None:
+        from infrastructure.database.models import CompanyAccountingHold, PlacementRequest
+        req = db.get(PlacementRequest, op_ag.placement_request_id)
+        if not req or req.company_id != task.company_id:
+            raise BudgetExceeded("Operational placement request is missing or mismatched")
+        if req.reserved_amount and req.reserved_amount > 0:
+            hold = (
+                db.query(CompanyAccountingHold)
+                .filter_by(
+                    placement_request_id=req.id,
+                    company_id=task.company_id,
+                    cost_center_id=req.cost_center_id,
+                    status="Held",
+                )
+                .first()
+            )
+            if not hold:
+                raise BudgetExceeded("Operational placement accounting hold is missing or released")
+        return None
     if not is_internal(db, task.company_id):
         return None
     # Runtime already holds the fenced task lock. Preserve A's pending token and

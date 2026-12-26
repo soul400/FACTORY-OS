@@ -106,6 +106,13 @@ def suspend_placement(
     ag.status = "Suspended"
     ag.suspended_at = _utcnow()
     ag.runtime_activation_authorized = False
+    if ag.assignment_id:
+        from infrastructure.database.models import Task
+        db.query(Task).filter(
+            Task.assignment_id == ag.assignment_id,
+            Task.company_id == company_id,
+            Task.status == "Running",
+        ).update({"status": "CancellationRequested", "cancel_requested_at": _utcnow()}, synchronize_session=False)
     _record_event(
         db,
         placement_agreement_id=ag.id,

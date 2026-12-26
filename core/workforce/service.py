@@ -847,6 +847,20 @@ def start_validation(db, actor, revision, payload):
 
 
 def validation_agent(db, task, live_agent):
+    if not task.foundry_revision_id and getattr(task, "assignment_id", None) and getattr(task, "company_id", None):
+        from infrastructure.database.models import PlacementAgreement
+        ag = (
+            db.query(PlacementAgreement)
+            .filter(
+                PlacementAgreement.assignment_id == task.assignment_id,
+                PlacementAgreement.company_id == task.company_id,
+                PlacementAgreement.status == "Active",
+                PlacementAgreement.runtime_activation_authorized.is_(True),
+            )
+            .first()
+        )
+        if ag:
+            return live_agent
     revision = (
         db.get(EmployeeRevision, task.foundry_revision_id)
         if task.foundry_revision_id

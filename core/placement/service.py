@@ -340,6 +340,7 @@ def authorize_placement(
             agent_id=rev.agent_id,
             version_id=rev.agent_version_id,
             role="DigitalEmployee",
+            permission_classes=["Read", "Analyze"],
             technical_validation=False,
             placement_agreement_id=agreement.id,
             started_at=_utcnow(),
