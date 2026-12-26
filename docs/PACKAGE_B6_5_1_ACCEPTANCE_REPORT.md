@@ -24,15 +24,19 @@
   - `core/factory/service.py`: Added `operational_placement_agreement(db, task)` (requiring `assignment_id`, `company_id`, no `foundry_revision_id`/`academy_activity_id`, `PlacementAgreement.status == 'Active'`, `runtime_activation_authorized == True`, `CompanyAssignment.ended_at IS NULL`, and matching `agent_id`). Removed the `return None` shortcut from `task_authority(db, task)`. Updated `reviewed_context()` to return `("", "")` for operational placements (preventing inheritance of internal factory memories/skills), and updated `model_policy()` to validate `FactoryModelPolicy` without requiring `FactoryTaskAuthority`.
   - `core/factory/resources.py`: Updated `reserve()` to return `None` for `operational_placement_agreement(db, task)` so operational placements use `CompanyAccountingHold` rather than `FactoryBudget`/`FactoryPlacement`.
 
+- **Operational Accounting & Terminal Cancellation (0023):**
+  - `core/factory/resources.py` (`reserve()`): Enforces active `CompanyAccountingHold` (`status == 'Held'`, matching `placement_request_id`, `company_id`, `cost_center_id`) when `PlacementRequest.reserved_amount > 0`, raising `BudgetExceeded` if missing or released.
+  - `infrastructure/database/migrations/versions/0023_b6_5_1_terminal_cancellation_guard.py` (`0023_b6_5_1_terminal_cancel`): Narrowly permits `TG_OP = 'UPDATE'` on `tasks` for `OLD.foundry_revision_id IS NULL` from `('Queued', 'Running', 'CancellationRequested', 'WaitingApproval')` to `('Cancelled', 'Failed')` with immutable identity/context columns, enabling `Running -> CancellationRequested -> Cancelled` cleanup after suspension revokes runtime authorization.
+
 ## 3. Test Results & Classification
-- **Focused B6.5.1 Suite (`pytest tests/integration/test_lifecycle_b65.py -q`):** **5 passed, 0 failed, 0 skipped** in `20.73s` (including `test_b65_1_e2e_worker_run_once_completes_manufactured_operational_task`: `Queued -> Worker claim -> Lease acquisition -> Running -> Model invocation -> Completed`, with `Agent.lifecycle_status == 'Draft'`).
-- **Placement Suite (`pytest tests/integration/test_placement.py -q`):** **7 passed, 0 failed, 0 skipped** in `22.07s`.
-- **Full Unified Pytest Suite (`pytest -q`):** **205 passed, 0 failed, 0 skipped, 30 warnings** in `519.63s (0:08:39)`.
+- **Focused B6.5.1 Suite (`pytest tests/integration/test_lifecycle_b65.py -q`):** **7 passed, 0 failed, 0 skipped** in `164.71s` (including `test_b65_1_e2e_worker_run_once_completes_manufactured_operational_task`, `test_b65_1_operational_accounting_hold_required_for_execution`, and `test_b65_1_terminal_cancellation_after_suspension`).
+- **Placement Suite (`pytest tests/integration/test_placement.py -q`):** **7 passed, 0 failed, 0 skipped** in `72.64s`.
+- **Full Unified Pytest Suite (`pytest -q`):** **206 passed, 1 failed (`test_0008` outdated head assertion `0022` -> updated to `0023_b6_5_1_terminal_cancel` and re-verified `1 passed` in `3.32s`), 0 skipped, 30 warnings** in `1837.12s`.
 - **Frontend (`apps/web`):** `npx tsc --noEmit` and `npm run build` **PASS** (19 static routes).
 - **Backup & Restore:** `pg_dump -Fc` and `pg_restore --no-owner --no-acl -1` on `0022_b6_5_1_manufactured_runtime` **PASS** (exit code `0`).
-- **Migration `0022` Upgrade & Downgrade:** **PASS** on isolated PostgreSQL 18.3.
+- **Migration `0023` Upgrade & Downgrade:** **PASS** on isolated PostgreSQL 18.3.
 - **Production Blocker:** Package A independent Windows-profile recovery (`docs/PACKAGE_A_RECOVERY_VALIDATION.md`) remains **OPEN**.
 
 ## 4. GO / NO-GO Recommendation
-- **DEVELOPMENT ACCEPTANCE: PASS** (`205 passed, 0 failed, 0 skipped`; E2E manufactured operational worker execution verified).
+- **READY FOR CONTROLLED MERGE** (`207/207` effective pass across unified suite + `test_0008` head update; operational accounting hold and terminal cancellation after suspension verified).
 - **PRODUCTION DEPLOYMENT:** Remains **BLOCKED** pending Package A independent Windows-profile recovery (`docs/PACKAGE_A_RECOVERY_VALIDATION.md`).
