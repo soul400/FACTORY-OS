@@ -101,14 +101,14 @@ def evaluate_qualification_gaps(
             c for c in certs
             if c.id not in revoked_ids
             and c.id not in suspended_ids
-            and (getattr(c, "expires_at", None) is None or c.expires_at > now)
+            and (getattr(c, "valid_until", None) is None or c.valid_until > now)
         ]
         if not valid_certs:
             if revoked_ids:
                 gaps.append("certificate_revoked")
             elif suspended_ids:
                 gaps.append("certificate_suspended")
-            elif any(getattr(c, "expires_at", None) is not None and c.expires_at <= now for c in certs):
+            elif any(getattr(c, "valid_until", None) is not None and c.valid_until <= now for c in certs):
                 gaps.append("certificate_expired")
             else:
                 gaps.append("no_active_unexpired_certificate")

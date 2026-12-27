@@ -41,6 +41,7 @@ export default function MobilityPage() {
   const [requests, setRequests] = useState<MobilityRequestItem[]>([]);
   const [selectedHistory, setSelectedHistory] = useState<MobilityEventItem[]>([]);
   const [loading, setLoading] = useState(false);
+  const [extEndAt, setExtEndAt] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -359,12 +360,19 @@ export default function MobilityPage() {
               )}
               {r.status === "InProgress" && (
                 <>
+                  <input
+                    type="datetime-local"
+                    aria-label={isAr ? "تاريخ التمديد المقترح" : "Proposed Extension End"}
+                    value={extEndAt}
+                    onChange={(e) => setExtEndAt(e.target.value)}
+                    className="border rounded px-2 py-1 text-xs"
+                  />
                   <button
                     type="button"
                     onClick={() =>
                       handleAction(r.id, "extensions", {
                         company_id: r.destination_company_id,
-                        new_end_at: new Date(Date.now() + 7 * 86400000).toISOString(),
+                        new_end_at: extEndAt ? new Date(extEndAt).toISOString() : new Date(Date.now() + 7 * 86400000).toISOString(),
                       })
                     }
                     className="px-2.5 py-1 rounded bg-purple-600 text-white text-xs"
