@@ -291,12 +291,22 @@ def mobility_options(request: Request, company_id: str | None = None, db: Sessio
         if auth_cids
         else []
     )
+    role_rows = (
+        db.execute(
+            text("SELECT DISTINCT role FROM company_assignments WHERE company_id IN :cids AND role IS NOT NULL ORDER BY role").bindparams(
+                bindparam("cids", expanding=True)
+            ),
+            {"cids": auth_cids},
+        ).scalars().all()
+        if auth_cids
+        else []
+    )
     return {
         "companies": [dict(c) for c in companies],
         "employees": [dict(e) for e in employees],
         "units": [dict(u) for u in units],
         "cost_centers": [dict(cc) for cc in cost_centers],
-        "roles": ["Sports Analyst", "Guest Editor", "Marketing Lead", "Research Specialist", "Content Producer"],
+        "roles": list(role_rows),
     }
 
 

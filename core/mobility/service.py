@@ -114,11 +114,6 @@ def evaluate_qualification_gaps(
                 gaps.append("no_active_unexpired_certificate")
     if not destination_role or not destination_role.strip():
         gaps.append("missing_destination_role")
-    elif rev:
-        from infrastructure.database.models import Agent
-        agent = db.get(Agent, rev.agent_id)
-        if not agent or (agent.role and agent.role != destination_role and "Unrelated" in destination_role):
-            gaps.append("destination_role_incompatible")
 
     return {
         "eligible": len(gaps) == 0,
@@ -275,6 +270,15 @@ def approve_source_mobility(
         raise ValueError("Invalid decision")
 
     _lock_employee(db, req.employee_id)
+    qual = evaluate_qualification_gaps(
+        db,
+        employee_id=req.employee_id,
+        revision_id=req.revision_id,
+        destination_company_id=req.destination_company_id,
+        destination_role=req.destination_role,
+    )
+    if decision == "Approved" and not qual["eligible"]:
+        raise ValueError(f"Destination qualification gaps: {','.join(qual['gaps'])}")
     db.add(
         EmployeeMobilityApproval(
             mobility_request_id=req.id,
@@ -322,6 +326,15 @@ def approve_destination_mobility(
         raise ValueError("Invalid decision")
 
     _lock_employee(db, req.employee_id)
+    qual = evaluate_qualification_gaps(
+        db,
+        employee_id=req.employee_id,
+        revision_id=req.revision_id,
+        destination_company_id=req.destination_company_id,
+        destination_role=req.destination_role,
+    )
+    if decision == "Approved" and not qual["eligible"]:
+        raise ValueError(f"Destination qualification gaps: {','.join(qual['gaps'])}")
 
     if decision == "Approved" and req.reserved_amount > Decimal("0.00"):
         cc = db.get(CompanyCostCenter, req.destination_cost_center_id)
@@ -389,6 +402,15 @@ def execute_mobility(db: Session, *, mobility_request_id: str, actor_id: str) ->
 
     _lock_employee(db, req.employee_id)
     now = _utcnow()
+    qual = evaluate_qualification_gaps(
+        db,
+        employee_id=req.employee_id,
+        revision_id=req.revision_id,
+        destination_company_id=req.destination_company_id,
+        destination_role=req.destination_role,
+    )
+    if not qual["eligible"]:
+        raise ValueError(f"Destination qualification gaps: {','.join(qual['gaps'])}")
     rev = db.get(EmployeeRevision, req.revision_id)
     if not rev or rev.state != "TechnicallyValidated":
         raise ValueError("Employee revision is not TechnicallyValidated")
@@ -569,6 +591,15 @@ def _apply_approved_extension(
         raise ValueError("new_end_at must be after current end_at")
 
     _lock_employee(db, req.employee_id)
+    qual = evaluate_qualification_gaps(
+        db,
+        employee_id=req.employee_id,
+        revision_id=req.revision_id,
+        destination_company_id=req.destination_company_id,
+        destination_role=req.destination_role,
+    )
+    if not qual["eligible"]:
+        raise ValueError(f"Destination qualification gaps: {','.join(qual['gaps'])}")
     req.end_at = new_end_at
     req.updated_at = _utcnow()
     mob_ag = db.query(EmployeeMobilityAgreement).filter_by(mobility_request_id=req.id).first()
@@ -615,6 +646,15 @@ def return_secondment(
 
     _lock_employee(db, req.employee_id)
     now = _utcnow()
+    qual = evaluate_qualification_gaps(
+        db,
+        employee_id=req.employee_id,
+        revision_id=req.revision_id,
+        destination_company_id=req.destination_company_id,
+        destination_role=req.destination_role,
+    )
+    if not qual["eligible"]:
+        raise ValueError(f"Destination qualification gaps: {','.join(qual['gaps'])}")
 
     if req.destination_assignment_id:
         _drain_assignment_tasks(db, req.destination_assignment_id, req.destination_company_id)
@@ -693,6 +733,15 @@ def request_extension(
         raise ValueError("new_end_at must be after current end_at")
 
     _lock_employee(db, req.employee_id)
+    qual = evaluate_qualification_gaps(
+        db,
+        employee_id=req.employee_id,
+        revision_id=req.revision_id,
+        destination_company_id=req.destination_company_id,
+        destination_role=req.destination_role,
+    )
+    if not qual["eligible"]:
+        raise ValueError(f"Destination qualification gaps: {','.join(qual['gaps'])}")
     dup_ext = (
         db.query(EmployeeMobilityExtension)
         .filter(

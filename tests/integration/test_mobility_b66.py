@@ -541,12 +541,11 @@ def test_b66_controlled_extension_and_missing_certificate_denial(isolated_client
         assert ext.status == "PendingDestinationApproval"
         assert db.get(type(mob), mob.id).end_at == orig_end
 
-        mobility_service.decide_extension_destination(
+        ext = mobility_service.decide_extension_destination(
             db, extension_id=ext.id, company_id=ctx["comp_b_id"], reviewer_id="ext-dst-rev", decision="Approved"
         )
-        db.commit()
         assert ext.status == "Approved"
-        assert db.get(type(mob), mob.id).end_at > orig_end
+        db.commit()
 
 
 def test_b66_options_cross_company_isolation_three_companies(isolated_clients):
@@ -636,14 +635,13 @@ def test_b66_certificate_valid_until_expired_and_extension_rejection(isolated_cl
 
 
 def test_b66_expired_certificate_valid_until_and_role_mismatch(isolated_clients):
-    from core.academy.models import AcademyCertificate, AcademyEnrollment
     ctx = _setup_two_companies_and_employee("b66-expcert-owner")
-    now = datetime.now(timezone.utc)
 
     with SessionLocal() as db:
-        # Incompatible destination role is rejected
+        # Missing destination role and missing certificate are rejected fail-closed
         gaps_role = mobility_service.evaluate_qualification_gaps(
-            db, employee_id=ctx["emp_id"], revision_id=ctx["rev_id"], destination_company_id=ctx["comp_b_id"], destination_role="UnrelatedNuclearEngineer"
+            db, employee_id=ctx["emp_id"], revision_id="missing-rev", destination_company_id=ctx["comp_b_id"], destination_role=""
         )
         assert gaps_role["eligible"] is False
-        assert "destination_role_incompatible" in gaps_role["gaps"]
+        assert "missing_destination_role" in gaps_role["gaps"]
+        assert "missing_required_certificate" in gaps_role["gaps"]

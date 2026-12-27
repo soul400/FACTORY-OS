@@ -21,8 +21,8 @@
 | Interactive Bilingual UI (AR/EN) | `apps/web/src/app/mobility/page.tsx`, `apps/web/src/lib/api.ts`, `apps/web/next.config.mjs`, `apps/api/routers/mobility_v1.py` (`/options`, `/extensions`) | `npx tsc --noEmit`, `npm run build`, Playwright authenticated E2E (`docs/evidence/b6-6/mobility_ar_rtl.png`, `docs/evidence/b6-6/mobility_en_ltr.png`) | **PASS** |
 
 ## 2. Verification Results
-- **Focused B6.6 Suite (`pytest tests/integration/test_mobility_b66.py -q`):** **9 passed, 0 failed, 0 skipped** in `52.18s`.
-- **Full Unified Pytest Suite (`pytest -q`):** **216 passed, 0 failed, 0 skipped, 30 warnings** in `932.00s (0:15:32)`.
+- **Focused B6.6 Suite (`pytest tests/integration/test_mobility_b66.py -q`):** **10 passed, 0 failed, 0 skipped** in `119.41s (0:01:59)`.
+- **Full Unified Pytest Suite (`pytest -q`):** **217 passed, 0 failed, 0 skipped, 30 warnings** in `1126.79s (0:18:46)`.
 - **Frontend (`apps/web`):** `npx tsc --noEmit` and `npm run build` **PASS** (20 static routes including `/mobility`).
 - **Production Blocker:** Package A independent Windows-profile recovery (`docs/PACKAGE_A_RECOVERY_VALIDATION.md`) remains **OPEN**.
 
