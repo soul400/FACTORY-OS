@@ -114,7 +114,7 @@ async def require_operator(request: Request, call_next):
         request.state.operator_role = user.role
         # Existing endpoints have group-wide visibility; only the group owner may use them.
         path = request.url.path
-        scoped = path == "/api/v2/companies" or path.startswith("/api/v2/companies/") or path.startswith('/api/v2/factory/')
+        scoped = path == "/api/v2/companies" or path.startswith("/api/v2/companies/") or path.startswith('/api/v2/factory/') or path.startswith('/api/v1/mobility/')
         if user.role != "owner" and not scoped and path not in {"/api/v1/auth/me", "/api/v1/auth/logout"}:
             return JSONResponse({"detail": "Explicit company context required"}, status_code=403)
     identity = operator_identity.set(request.state.operator_id)

@@ -72,12 +72,32 @@ def evaluate_qualification_gaps(
     destination_company_id: str,
     destination_role: str,
 ) -> dict:
+    from core.academy.models import AcademyCertificate, AcademyCertificateEvent, AcademyEnrollment
     rev = db.get(EmployeeRevision, revision_id)
     gaps: list[str] = []
     if not rev or rev.employee_id != employee_id:
         gaps.append("employee_revision_mismatch")
     elif rev.state != "TechnicallyValidated":
         gaps.append(f"revision_state_{rev.state}")
+
+    now = _utcnow()
+    certs = (
+        db.query(AcademyCertificate)
+        .join(AcademyEnrollment, AcademyEnrollment.id == AcademyCertificate.enrollment_id)
+        .filter(AcademyEnrollment.employee_revision_id == revision_id)
+        .all()
+    )
+    if certs:
+        revoked_ids = {
+            e.certificate_id
+            for e in db.query(AcademyCertificateEvent)
+            .filter(AcademyCertificateEvent.certificate_id.in_([c.id for c in certs]))
+            .all()
+        }
+        valid_certs = [c for c in certs if c.id not in revoked_ids]
+        if not valid_certs:
+            gaps.append("no_active_unexpired_certificate")
+
     return {
         "eligible": len(gaps) == 0,
         "employee_id": employee_id,
@@ -312,6 +332,29 @@ def approve_destination_mobility(
     return req
 
 
+def _release_holds_and_reconcile_budget(db: Session, placement_request_id: str, now: datetime) -> None:
+    holds = (
+        db.query(CompanyAccountingHold)
+        .filter(
+            CompanyAccountingHold.placement_request_id == placement_request_id,
+            CompanyAccountingHold.status == "Held",
+        )
+        .with_for_update()
+        .all()
+    )
+    for hold in holds:
+        hold.status = "Released"
+        hold.released_at = now
+        cc = (
+            db.query(CompanyCostCenter)
+            .filter(CompanyCostCenter.id == hold.cost_center_id)
+            .with_for_update()
+            .first()
+        )
+        if cc:
+            cc.reserved_budget = max(Decimal("0.00"), cc.reserved_budget - hold.amount)
+
+
 def execute_mobility(db: Session, *, mobility_request_id: str, actor_id: str) -> EmployeeMobilityAgreement:
     req = db.get(EmployeeMobilityRequest, mobility_request_id)
     if not req:
@@ -337,10 +380,7 @@ def execute_mobility(db: Session, *, mobility_request_id: str, actor_id: str) ->
             src_ag.status = "Completed"
             src_ag.runtime_activation_authorized = False
             src_ag.updated_at = now
-            db.query(CompanyAccountingHold).filter(
-                CompanyAccountingHold.placement_request_id == src_ag.placement_request_id,
-                CompanyAccountingHold.status == "Held",
-            ).update({CompanyAccountingHold.status: "Released", CompanyAccountingHold.released_at: now}, synchronize_session=False)
+            _release_holds_and_reconcile_budget(db, src_ag.placement_request_id, now)
             db.query(EmployeeCapacityWindow).filter(
                 EmployeeCapacityWindow.placement_request_id == src_ag.placement_request_id,
                 EmployeeCapacityWindow.status == "Reserved",
@@ -353,9 +393,16 @@ def execute_mobility(db: Session, *, mobility_request_id: str, actor_id: str) ->
             src_ag.updated_at = now
 
     # 2. Create destination placement + assignment (Draft/unactivated runtime)
-    dest_cc = db.get(CompanyCostCenter, req.destination_cost_center_id)
+    dest_cc = (
+        db.query(CompanyCostCenter)
+        .filter(CompanyCostCenter.id == req.destination_cost_center_id)
+        .with_for_update()
+        .first()
+    )
+    if not dest_cc or dest_cc.company_id != req.destination_company_id:
+        raise ValueError("Destination cost center not found or company mismatch")
     if req.reserved_amount > Decimal("0.00"):
-        if not dest_cc or (dest_cc.allocated_budget - dest_cc.reserved_budget) < req.reserved_amount:
+        if (dest_cc.allocated_budget - dest_cc.reserved_budget) < req.reserved_amount:
             raise ValueError("Insufficient destination budget")
         dest_cc.reserved_budget += req.reserved_amount
 
@@ -530,10 +577,7 @@ def return_secondment(
             dest_ag.status = "Completed"
             dest_ag.runtime_activation_authorized = False
             dest_ag.updated_at = now
-            db.query(CompanyAccountingHold).filter(
-                CompanyAccountingHold.placement_request_id == dest_ag.placement_request_id,
-                CompanyAccountingHold.status == "Held",
-            ).update({CompanyAccountingHold.status: "Released", CompanyAccountingHold.released_at: now}, synchronize_session=False)
+            _release_holds_and_reconcile_budget(db, dest_ag.placement_request_id, now)
             db.query(EmployeeCapacityWindow).filter(
                 EmployeeCapacityWindow.placement_request_id == dest_ag.placement_request_id,
                 EmployeeCapacityWindow.status == "Reserved",
@@ -559,3 +603,21 @@ def return_secondment(
     )
     db.flush()
     return req
+
+
+def process_expired_secondments(db: Session, *, actor_id: str = "system.scheduler") -> list[str]:
+    now = _utcnow()
+    expired = (
+        db.query(EmployeeMobilityRequest)
+        .filter(
+            EmployeeMobilityRequest.mobility_type == "TemporarySecondment",
+            EmployeeMobilityRequest.status == "InProgress",
+            EmployeeMobilityRequest.end_at <= now,
+        )
+        .all()
+    )
+    returned_ids: list[str] = []
+    for req in expired:
+        return_secondment(db, mobility_request_id=req.id, actor_id=actor_id, reason="Automatic expiration")
+        returned_ids.append(req.id)
+    return returned_ids

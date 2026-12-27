@@ -7,11 +7,14 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from core.mobility import service as mobility_service
-from infrastructure.database.models import CompanyMembership, EmployeeMobilityEvent, EmployeeMobilityRequest
+from infrastructure.database.models import CompanyMembership, EmployeeMobilityEvent, EmployeeMobilityRequest, User
 
 
 def require_company_role(db: Session, actor_id: str, company_id: str, allowed_roles: set[str]) -> None:
-    m = db.query(CompanyMembership).filter_by(company_id=company_id, user_id=actor_id).first()
+    clean_id = actor_id.removeprefix("user:")
+    user = db.query(User).filter((User.id == clean_id) | (User.username == clean_id)).first()
+    uid = user.id if user else clean_id
+    m = db.query(CompanyMembership).filter_by(company_id=company_id, user_id=uid).first()
     if not m or m.role not in allowed_roles:
         raise HTTPException(status_code=403, detail="Insufficient company permissions")
 from infrastructure.database.session import get_db

@@ -1,10 +1,130 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+
+type MobilityRequestItem = {
+  id: string;
+  mobility_type: string;
+  employee_id: string;
+  revision_id: string;
+  source_company_id: string;
+  destination_company_id: string;
+  destination_role: string;
+  status: string;
+  start_at: string;
+  end_at: string | null;
+};
+
+type MobilityEventItem = {
+  id: string;
+  event_type: string;
+  from_status: string | null;
+  to_status: string | null;
+  actor_id: string;
+  created_at: string;
+};
 
 export default function MobilityPage() {
   const [lang, setLang] = useState<"ar" | "en">("ar");
   const isAr = lang === "ar";
+
+  const [companyId, setCompanyId] = useState("");
+  const [requests, setRequests] = useState<MobilityRequestItem[]>([]);
+  const [selectedHistory, setSelectedHistory] = useState<MobilityEventItem[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+
+  const [form, setForm] = useState({
+    mobility_type: "PermanentTransfer",
+    employee_id: "",
+    revision_id: "",
+    source_assignment_id: "",
+    destination_company_id: "",
+    destination_unit_id: "",
+    destination_role: "",
+    destination_cost_center_id: "",
+    start_at: new Date().toISOString().slice(0, 16),
+    end_at: "",
+    reserved_amount: "0.00",
+  });
+
+  async function loadRequests(cid: string) {
+    if (!cid) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/v1/mobility/requests?company_id=${encodeURIComponent(cid)}`, {
+        credentials: "include",
+      });
+      if (!res.ok) throw new Error(await res.text());
+      setRequests(await res.json());
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Failed to load mobility requests");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (companyId) loadRequests(companyId);
+  }, [companyId]);
+
+  async function handleCreate(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setStatusMsg(null);
+    try {
+      const res = await fetch("/api/v1/mobility/requests", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({
+          ...form,
+          source_company_id: companyId,
+          start_at: new Date(form.start_at).toISOString(),
+          end_at: form.end_at ? new Date(form.end_at).toISOString() : null,
+        }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      setStatusMsg(isAr ? "تم إنشاء طلب التنقل بنجاح" : "Mobility request created");
+      await loadRequests(companyId);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Request creation failed");
+    }
+  }
+
+  async function handleAction(id: string, path: string, body?: object) {
+    setError(null);
+    setStatusMsg(null);
+    try {
+      const res = await fetch(`/api/v1/mobility/requests/${id}/${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      if (!res.ok) throw new Error(await res.text());
+      setStatusMsg(isAr ? "تم تنفيذ الإجراء بنجاح" : "Action completed");
+      await loadRequests(companyId);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Action failed");
+    }
+  }
+
+  async function loadHistory(id: string) {
+    if (!companyId) return;
+    try {
+      const res = await fetch(
+        `/api/v1/mobility/requests/${id}/history?company_id=${encodeURIComponent(companyId)}`,
+        { credentials: "include" }
+      );
+      if (!res.ok) throw new Error(await res.text());
+      setSelectedHistory(await res.json());
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to load history");
+    }
+  }
 
   return (
     <main dir={isAr ? "rtl" : "ltr"} className="min-h-screen p-6 space-y-6">
@@ -28,22 +148,183 @@ export default function MobilityPage() {
         </button>
       </header>
 
-      <section className="grid grid-cols-1 md:grid-cols-4 gap-3">
-        {[
-          { ar: "نقل موظف", en: "Transfer Employee" },
-          { ar: "إعارة موظف", en: "Second Employee" },
-          { ar: "الموافقة على النقل", en: "Approve Mobility" },
-          { ar: "رفض الطلب", en: "Reject Request" },
-          { ar: "تمديد الإعارة", en: "Extend Secondment" },
-          { ar: "إنهاء الإعارة", en: "End Secondment" },
-          { ar: "إعادة الموظف", en: "Return Employee" },
-          { ar: "سجل التنقلات", en: "Mobility History" },
-        ].map((item) => (
-          <div key={item.en} className="p-3 rounded border text-sm font-medium">
-            {isAr ? item.ar : item.en}
+      <section className="flex flex-wrap gap-3 items-end">
+        <div>
+          <label className="block text-xs font-medium mb-1">
+            {isAr ? "معرّف الشركة النشطة" : "Active Company ID"}
+          </label>
+          <input
+            value={companyId}
+            onChange={(e) => setCompanyId(e.target.value)}
+            placeholder="company-id"
+            className="border rounded px-3 py-1.5 text-sm"
+          />
+        </div>
+        <button
+          type="button"
+          onClick={() => loadRequests(companyId)}
+          className="px-3 py-1.5 rounded bg-black text-white text-sm"
+        >
+          {isAr ? "تحديث" : "Refresh"}
+        </button>
+      </section>
+
+      {error && <div className="p-3 rounded border border-red-400 text-red-700 text-sm">{error}</div>}
+      {statusMsg && <div className="p-3 rounded border border-green-400 text-green-700 text-sm">{statusMsg}</div>}
+
+      <form onSubmit={handleCreate} className="grid grid-cols-1 md:grid-cols-3 gap-3 p-4 border rounded">
+        <select
+          value={form.mobility_type}
+          onChange={(e) => setForm({ ...form, mobility_type: e.target.value })}
+          className="border rounded px-2 py-1.5 text-sm"
+        >
+          <option value="PermanentTransfer">{isAr ? "نقل موظف (دائم)" : "Permanent Transfer"}</option>
+          <option value="TemporarySecondment">{isAr ? "إعارة موظف (مؤقتة)" : "Temporary Secondment"}</option>
+        </select>
+        <input
+          placeholder={isAr ? "معرّف الموظف" : "Employee ID"}
+          value={form.employee_id}
+          onChange={(e) => setForm({ ...form, employee_id: e.target.value })}
+          className="border rounded px-2 py-1.5 text-sm"
+          required
+        />
+        <input
+          placeholder={isAr ? "معرّف المراجعة المعتمدة" : "Revision ID"}
+          value={form.revision_id}
+          onChange={(e) => setForm({ ...form, revision_id: e.target.value })}
+          className="border rounded px-2 py-1.5 text-sm"
+          required
+        />
+        <input
+          placeholder={isAr ? "معرّف التعيين الحالي" : "Source Assignment ID"}
+          value={form.source_assignment_id}
+          onChange={(e) => setForm({ ...form, source_assignment_id: e.target.value })}
+          className="border rounded px-2 py-1.5 text-sm"
+          required
+        />
+        <input
+          placeholder={isAr ? "الشركة الوجهة" : "Destination Company ID"}
+          value={form.destination_company_id}
+          onChange={(e) => setForm({ ...form, destination_company_id: e.target.value })}
+          className="border rounded px-2 py-1.5 text-sm"
+          required
+        />
+        <input
+          placeholder={isAr ? "الوحدة الوجهة" : "Destination Unit ID"}
+          value={form.destination_unit_id}
+          onChange={(e) => setForm({ ...form, destination_unit_id: e.target.value })}
+          className="border rounded px-2 py-1.5 text-sm"
+          required
+        />
+        <input
+          placeholder={isAr ? "الدور المهني في الوجهة" : "Destination Role"}
+          value={form.destination_role}
+          onChange={(e) => setForm({ ...form, destination_role: e.target.value })}
+          className="border rounded px-2 py-1.5 text-sm"
+          required
+        />
+        <input
+          placeholder={isAr ? "مركز التكلفة في الوجهة" : "Destination Cost Center ID"}
+          value={form.destination_cost_center_id}
+          onChange={(e) => setForm({ ...form, destination_cost_center_id: e.target.value })}
+          className="border rounded px-2 py-1.5 text-sm"
+          required
+        />
+        <input
+          placeholder={isAr ? "المبلغ المحجوز" : "Reserved Amount"}
+          value={form.reserved_amount}
+          onChange={(e) => setForm({ ...form, reserved_amount: e.target.value })}
+          className="border rounded px-2 py-1.5 text-sm"
+        />
+        <button type="submit" className="px-4 py-1.5 rounded bg-blue-600 text-white text-sm">
+          {form.mobility_type === "PermanentTransfer"
+            ? isAr ? "نقل موظف" : "Transfer Employee"
+            : isAr ? "إعارة موظف" : "Second Employee"}
+        </button>
+      </form>
+
+      <section className="space-y-3">
+        <h2 className="text-lg font-semibold">{isAr ? "طلبات النقل والإعارة" : "Mobility Requests"}</h2>
+        {loading && <p className="text-sm text-gray-500">{isAr ? "جاري التحميل..." : "Loading..."}</p>}
+        {!loading && requests.length === 0 && (
+          <p className="text-sm text-gray-500">{isAr ? "لا توجد طلبات" : "No mobility requests"}</p>
+        )}
+        {requests.map((r) => (
+          <div key={r.id} className="p-4 border rounded flex flex-wrap items-center justify-between gap-3">
+            <div className="text-sm space-y-1">
+              <div className="font-medium">{r.mobility_type} — {r.destination_role} ({r.status})</div>
+              <div className="text-xs text-gray-500">
+                {r.employee_id} | {r.source_company_id} → {r.destination_company_id}
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {r.status === "PendingSourceApproval" && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleAction(r.id, "source-decision", { company_id: r.source_company_id, decision: "Approved" })}
+                    className="px-2.5 py-1 rounded bg-green-600 text-white text-xs"
+                  >
+                    {isAr ? "الموافقة على النقل" : "Approve Source"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleAction(r.id, "source-decision", { company_id: r.source_company_id, decision: "Rejected" })}
+                    className="px-2.5 py-1 rounded bg-red-600 text-white text-xs"
+                  >
+                    {isAr ? "رفض الطلب" : "Reject"}
+                  </button>
+                </>
+              )}
+              {r.status === "PendingDestinationApproval" && (
+                <button
+                  type="button"
+                  onClick={() => handleAction(r.id, "destination-decision", { company_id: r.destination_company_id, decision: "Approved" })}
+                  className="px-2.5 py-1 rounded bg-green-600 text-white text-xs"
+                >
+                  {isAr ? "موافقة الوجهة" : "Approve Destination"}
+                </button>
+              )}
+              {r.status === "Approved" && (
+                <button
+                  type="button"
+                  onClick={() => handleAction(r.id, `execute?company_id=${encodeURIComponent(r.destination_company_id)}`)}
+                  className="px-2.5 py-1 rounded bg-indigo-600 text-white text-xs"
+                >
+                  {isAr ? "تنفيذ" : "Execute"}
+                </button>
+              )}
+              {r.status === "InProgress" && (
+                <button
+                  type="button"
+                  onClick={() => handleAction(r.id, `return?company_id=${encodeURIComponent(r.source_company_id)}`, { reason: "Early return" })}
+                  className="px-2.5 py-1 rounded bg-amber-600 text-white text-xs"
+                >
+                  {isAr ? "إعادة الموظف" : "Return Employee"}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => loadHistory(r.id)}
+                className="px-2.5 py-1 rounded border text-xs"
+              >
+                {isAr ? "سجل التنقلات" : "Mobility History"}
+              </button>
+            </div>
           </div>
         ))}
       </section>
+
+      {selectedHistory.length > 0 && (
+        <section className="p-4 border rounded space-y-2">
+          <h3 className="font-semibold text-sm">{isAr ? "سجل التنقلات" : "Mobility History"}</h3>
+          {selectedHistory.map((ev) => (
+            <div key={ev.id} className="text-xs text-gray-600">
+              {ev.created_at} — {ev.event_type} ({ev.from_status ?? "-"} → {ev.to_status ?? "-"}) [{ev.actor_id}]
+            </div>
+          ))}
+        </section>
+      )}
     </main>
   );
 }

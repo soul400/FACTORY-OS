@@ -229,3 +229,91 @@ def test_b66_temporary_secondment_extend_return_and_immutability(isolated_client
         with pytest.raises(IntegrityError):
             db.flush()
         db.rollback()
+
+
+def test_b66_financial_reconciliation_and_automatic_expiration(isolated_clients):
+    ctx = _setup_two_companies_and_employee("b66-exp-owner")
+    now = datetime.now(timezone.utc)
+
+    with SessionLocal() as db:
+        cc_b_before = db.get(CompanyCostCenter, ctx["cc_b_id"]).reserved_budget
+        assert cc_b_before == Decimal("0.00")
+
+        mob = mobility_service.request_mobility(
+            db,
+            mobility_type="TemporarySecondment",
+            employee_id=ctx["emp_id"],
+            revision_id=ctx["rev_id"],
+            source_company_id=ctx["comp_a_id"],
+            source_assignment_id=ctx["assign_a_id"],
+            destination_company_id=ctx["comp_b_id"],
+            destination_unit_id=ctx["unit_b_id"],
+            destination_role="Temp Analyst",
+            destination_cost_center_id=ctx["cc_b_id"],
+            requested_by="exp-req",
+            start_at=now - timedelta(days=5),
+            end_at=now - timedelta(minutes=1),
+            reserved_amount=Decimal("125.00"),
+        )
+        mobility_service.approve_source_mobility(
+            db, mobility_request_id=mob.id, company_id=ctx["comp_a_id"], reviewer_id="exp-src-rev", decision="Approved"
+        )
+        mobility_service.approve_destination_mobility(
+            db, mobility_request_id=mob.id, company_id=ctx["comp_b_id"], reviewer_id="exp-dst-rev", decision="Approved"
+        )
+        mobility_service.execute_mobility(db, mobility_request_id=mob.id, actor_id="exp-exec")
+        db.commit()
+
+        assert db.get(CompanyCostCenter, ctx["cc_b_id"]).reserved_budget == Decimal("125.00")
+
+        returned = mobility_service.process_expired_secondments(db)
+        db.commit()
+        assert mob.id in returned
+        assert db.get(CompanyCostCenter, ctx["cc_b_id"]).reserved_budget == Decimal("0.00")
+
+
+def test_b66_authenticated_http_rbac_and_cross_company_isolation(isolated_clients):
+    from fastapi.testclient import TestClient
+    from apps.api.main import app
+    http_client = TestClient(app)
+
+    ctx = _setup_two_companies_and_employee("b66-http-owner")
+    now = datetime.now(timezone.utc)
+
+    # Unauthenticated -> 401
+    unauth = http_client.get(f"/api/v1/mobility/requests?company_id={ctx['comp_a_id']}")
+    assert unauth.status_code in (401, 403)
+
+    # Authenticated manager
+    assert http_client.post("/api/v1/auth/login", json={"username": ctx["mgr_username"], "password": "GovPass123!"}).status_code == 200
+    hdrs = {"X-Company-Id": ctx["comp_a_id"]}
+    r_list = http_client.get(f"/api/v1/mobility/requests?company_id={ctx['comp_a_id']}", headers=hdrs)
+    assert r_list.status_code == 200, r_list.text
+
+    # Cross-company denial -> 403
+    r_denied = http_client.get("/api/v1/mobility/requests?company_id=non-existent-company", headers=hdrs)
+    assert r_denied.status_code == 403
+
+    r_create = http_client.post(
+        "/api/v1/mobility/requests",
+        headers=hdrs,
+        json={
+            "mobility_type": "PermanentTransfer",
+            "employee_id": ctx["emp_id"],
+            "revision_id": ctx["rev_id"],
+            "source_company_id": ctx["comp_a_id"],
+            "source_assignment_id": ctx["assign_a_id"],
+            "destination_company_id": ctx["comp_b_id"],
+            "destination_unit_id": ctx["unit_b_id"],
+            "destination_role": "HTTP Role",
+            "destination_cost_center_id": ctx["cc_b_id"],
+            "start_at": now.isoformat(),
+            "reserved_amount": "50.00",
+        },
+    )
+    assert r_create.status_code == 200
+    req_id = r_create.json()["id"]
+
+    r_hist = http_client.get(f"/api/v1/mobility/requests/{req_id}/history?company_id={ctx['comp_a_id']}", headers=hdrs)
+    assert r_hist.status_code == 200
+    assert len(r_hist.json()) >= 1
