@@ -454,10 +454,6 @@ def execute_mobility(db: Session, *, mobility_request_id: str, actor_id: str) ->
         dest_cc.reserved_budget += req.reserved_amount
 
     rec_req_id = req.recruitment_request_id
-    if not rec_req_id and src_ag:
-        src_pr = db.get(PlacementRequest, src_ag.placement_request_id)
-        if src_pr:
-            rec_req_id = src_pr.recruitment_request_id
     if not rec_req_id:
         raise ValueError("Destination recruitment evidence is required")
 
