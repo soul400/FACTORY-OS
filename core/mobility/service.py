@@ -536,7 +536,7 @@ def execute_mobility(db: Session, *, mobility_request_id: str, actor_id: str) ->
     return mob_ag
 
 
-def extend_secondment(
+def _apply_approved_extension(
     db: Session,
     *,
     mobility_request_id: str,
@@ -803,7 +803,7 @@ def decide_extension_destination(
                 if overlap:
                     raise ValueError("Overlapping capacity reservation prevents extension")
         ext.status = "Approved"
-        extend_secondment(
+        _apply_approved_extension(
             db,
             mobility_request_id=req.id,
             company_id=company_id,

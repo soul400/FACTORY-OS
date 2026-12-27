@@ -213,8 +213,15 @@ def test_b66_temporary_secondment_extend_return_and_immutability(isolated_client
         assert src_ag.status == "Suspended"
         assert src_ag.runtime_activation_authorized is False
 
-        mobility_service.extend_secondment(
-            db, mobility_request_id=mob.id, company_id=ctx["comp_b_id"], actor_id="sec-dst-rev", new_end_at=now + timedelta(days=14)
+        assert not hasattr(mobility_service, "extend_secondment")
+        ext = mobility_service.request_extension(
+            db, mobility_request_id=mob.id, company_id=ctx["comp_b_id"], requested_by="sec-dst-req", new_end_at=now + timedelta(days=14)
+        )
+        mobility_service.decide_extension_source(
+            db, extension_id=ext.id, company_id=ctx["comp_a_id"], reviewer_id="sec-src-rev", decision="Approved"
+        )
+        mobility_service.decide_extension_destination(
+            db, extension_id=ext.id, company_id=ctx["comp_b_id"], reviewer_id="sec-dst-rev", decision="Approved"
         )
         mobility_service.return_secondment(db, mobility_request_id=mob.id, actor_id="sec-src-rev", reason="Early return")
         db.commit()

@@ -186,23 +186,6 @@ def execute_mobility(request_id: str, company_id: str, request: Request, db: Ses
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-@router.post("/requests/{request_id}/extend")
-def extend_secondment(request_id: str, body: MobilityExtendBody, request: Request, db: Session = Depends(get_db)):
-    actor_id = getattr(request.state, "operator_id", None)
-    if not actor_id:
-        raise HTTPException(status_code=401, detail="Authentication required")
-    require_company_role(db, actor_id, body.company_id, {"owner", "manager"})
-    try:
-        req = mobility_service.extend_secondment(
-            db, mobility_request_id=request_id, company_id=body.company_id, actor_id=actor_id, new_end_at=body.new_end_at
-        )
-        db.commit()
-        return {"id": req.id, "status": req.status, "end_at": req.end_at.isoformat() if req.end_at else None}
-    except (ValueError, PermissionError) as exc:
-        db.rollback()
-        raise HTTPException(status_code=400, detail=str(exc))
-
-
 @router.post("/requests/{request_id}/return")
 def return_secondment(request_id: str, company_id: str, body: MobilityReturnBody, request: Request, db: Session = Depends(get_db)):
     actor_id = getattr(request.state, "operator_id", None)
