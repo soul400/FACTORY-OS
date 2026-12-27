@@ -174,5 +174,5 @@ def test_0008_upgrade_preserves_legacy_rows_and_refuses_destructive_downgrade():
     with engine.connect() as c:
         assert (
             c.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            == "0024_b6_6_employee_mobility"
+            == "0025_b6_6_extension_gov"
         )

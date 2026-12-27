@@ -87,16 +87,24 @@ def evaluate_qualification_gaps(
         .filter(AcademyEnrollment.employee_revision_id == revision_id)
         .all()
     )
-    if certs:
-        revoked_ids = {
-            e.certificate_id
-            for e in db.query(AcademyCertificateEvent)
+    if not certs:
+        gaps.append("missing_required_certificate")
+    else:
+        events = (
+            db.query(AcademyCertificateEvent)
             .filter(AcademyCertificateEvent.certificate_id.in_([c.id for c in certs]))
             .all()
-        }
-        valid_certs = [c for c in certs if c.id not in revoked_ids]
+        )
+        revoked_ids = {e.certificate_id for e in events if e.action == "Revoked"}
+        suspended_ids = {e.certificate_id for e in events if e.action == "Suspended"}
+        valid_certs = [c for c in certs if c.id not in revoked_ids and c.id not in suspended_ids]
         if not valid_certs:
-            gaps.append("no_active_unexpired_certificate")
+            if revoked_ids:
+                gaps.append("certificate_revoked")
+            elif suspended_ids:
+                gaps.append("certificate_suspended")
+            else:
+                gaps.append("no_active_unexpired_certificate")
 
     return {
         "eligible": len(gaps) == 0,
@@ -176,6 +184,9 @@ def request_mobility(
     src_assign = db.get(CompanyAssignment, source_assignment_id)
     if not src_assign or src_assign.company_id != source_company_id or src_assign.ended_at is not None:
         raise ValueError("Active source assignment not found")
+    rev_check = db.get(EmployeeRevision, revision_id)
+    if not rev_check or src_assign.agent_id != rev_check.agent_id or src_assign.version_id != rev_check.agent_version_id:
+        raise ValueError("Source assignment does not match employee revision")
 
     qual = evaluate_qualification_gaps(
         db,
@@ -406,10 +417,18 @@ def execute_mobility(db: Session, *, mobility_request_id: str, actor_id: str) ->
             raise ValueError("Insufficient destination budget")
         dest_cc.reserved_budget += req.reserved_amount
 
+    rec_req_id = req.recruitment_request_id
+    if not rec_req_id and src_ag:
+        src_pr = db.get(PlacementRequest, src_ag.placement_request_id)
+        if src_pr:
+            rec_req_id = src_pr.recruitment_request_id
+    if not rec_req_id:
+        raise ValueError("Destination recruitment evidence is required")
+
     dest_req = PlacementRequest(
         company_id=req.destination_company_id,
         unit_id=req.destination_unit_id,
-        recruitment_request_id=req.recruitment_request_id or f"mobility-{req.id}",
+        recruitment_request_id=rec_req_id,
         candidate_employee_id=req.employee_id,
         candidate_revision_id=req.revision_id,
         cost_center_id=req.destination_cost_center_id,
@@ -638,3 +657,137 @@ def process_expired_secondments(db: Session, *, actor_id: str = "system.schedule
         return_secondment(db, mobility_request_id=req.id, actor_id=actor_id, reason="Automatic expiration")
         returned_ids.append(req.id)
     return returned_ids
+
+
+def request_extension(
+    db: Session,
+    *,
+    mobility_request_id: str,
+    company_id: str,
+    requested_by: str,
+    new_end_at: datetime,
+):
+    from infrastructure.database.models import EmployeeMobilityExtension
+    req = db.get(EmployeeMobilityRequest, mobility_request_id)
+    if not req or req.mobility_type != "TemporarySecondment":
+        raise ValueError("TemporarySecondment request not found")
+    if req.status != "InProgress":
+        raise ValueError(f"Cannot request extension in status {req.status}")
+    if company_id not in {req.source_company_id, req.destination_company_id}:
+        raise PermissionError("Company not authorized to request extension")
+    if req.end_at and new_end_at <= req.end_at:
+        raise ValueError("new_end_at must be after current end_at")
+
+    ext = EmployeeMobilityExtension(
+        mobility_request_id=req.id,
+        requested_by=requested_by,
+        new_end_at=new_end_at,
+        status="PendingSourceApproval",
+    )
+    db.add(ext)
+    db.flush()
+    _log_event(
+        db,
+        mobility_request_id=req.id,
+        company_id=company_id,
+        actor_id=requested_by,
+        event_type="mobility.extension_requested",
+        from_status=req.status,
+        to_status=req.status,
+        details={"extension_id": ext.id, "new_end_at": new_end_at.isoformat()},
+    )
+    db.flush()
+    return ext
+
+
+def decide_extension_source(
+    db: Session,
+    *,
+    extension_id: str,
+    company_id: str,
+    reviewer_id: str,
+    decision: str,
+):
+    from infrastructure.database.models import EmployeeMobilityExtension
+    ext = db.get(EmployeeMobilityExtension, extension_id)
+    if not ext or ext.status != "PendingSourceApproval":
+        raise ValueError("Extension not pending source approval")
+    req = db.get(EmployeeMobilityRequest, ext.mobility_request_id)
+    if not req or req.source_company_id != company_id:
+        raise PermissionError("Source company mismatch")
+    if reviewer_id == ext.requested_by:
+        raise PermissionError("Self-approval is prohibited")
+    if decision not in {"Approved", "Rejected"}:
+        raise ValueError("Invalid decision")
+
+    ext.source_decision = decision
+    ext.source_reviewer_id = reviewer_id
+    ext.status = "PendingDestinationApproval" if decision == "Approved" else "Rejected"
+    _log_event(
+        db,
+        mobility_request_id=req.id,
+        company_id=company_id,
+        actor_id=reviewer_id,
+        event_type=f"mobility.extension_source_{decision.lower()}",
+        from_status=req.status,
+        to_status=req.status,
+        details={"extension_id": ext.id},
+    )
+    db.flush()
+    return ext
+
+
+def decide_extension_destination(
+    db: Session,
+    *,
+    extension_id: str,
+    company_id: str,
+    reviewer_id: str,
+    decision: str,
+):
+    from infrastructure.database.models import EmployeeMobilityExtension
+    ext = db.get(EmployeeMobilityExtension, extension_id)
+    if not ext or ext.status != "PendingDestinationApproval":
+        raise ValueError("Extension not pending destination approval")
+    req = db.get(EmployeeMobilityRequest, ext.mobility_request_id)
+    if not req or req.destination_company_id != company_id:
+        raise PermissionError("Destination company mismatch")
+    if reviewer_id == ext.requested_by:
+        raise PermissionError("Self-approval is prohibited")
+    if decision not in {"Approved", "Rejected"}:
+        raise ValueError("Invalid decision")
+
+    ext.destination_decision = decision
+    ext.destination_reviewer_id = reviewer_id
+    if decision == "Rejected":
+        ext.status = "Rejected"
+    else:
+        qual = evaluate_qualification_gaps(
+            db,
+            employee_id=req.employee_id,
+            revision_id=req.revision_id,
+            destination_company_id=req.destination_company_id,
+            destination_role=req.destination_role,
+        )
+        if not qual["eligible"]:
+            raise ValueError(f"Extension qualification gaps: {','.join(qual['gaps'])}")
+        ext.status = "Approved"
+        extend_secondment(
+            db,
+            mobility_request_id=req.id,
+            company_id=company_id,
+            actor_id=reviewer_id,
+            new_end_at=ext.new_end_at,
+        )
+    _log_event(
+        db,
+        mobility_request_id=req.id,
+        company_id=company_id,
+        actor_id=reviewer_id,
+        event_type=f"mobility.extension_destination_{decision.lower()}",
+        from_status=req.status,
+        to_status=req.status,
+        details={"extension_id": ext.id},
+    )
+    db.flush()
+    return ext

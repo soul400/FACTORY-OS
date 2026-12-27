@@ -24,11 +24,20 @@ type MobilityEventItem = {
   created_at: string;
 };
 
+type MobilityOptions = {
+  companies: { id: string; name: string }[];
+  employees: { id: string; name: string; revision_id: string; assignment_id: string; role: string }[];
+  units: { id: string; company_id: string; name: string }[];
+  cost_centers: { id: string; company_id: string; name: string; code: string }[];
+  roles: string[];
+};
+
 export default function MobilityPage() {
   const [lang, setLang] = useState<"ar" | "en">("ar");
   const isAr = lang === "ar";
 
   const [companyId, setCompanyId] = useState("");
+  const [options, setOptions] = useState<MobilityOptions>({ companies: [], employees: [], units: [], cost_centers: [], roles: [] });
   const [requests, setRequests] = useState<MobilityRequestItem[]>([]);
   const [selectedHistory, setSelectedHistory] = useState<MobilityEventItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -54,11 +63,13 @@ export default function MobilityPage() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/v1/mobility/requests?company_id=${encodeURIComponent(cid)}`, {
-        credentials: "include",
-      });
+      const [res, optRes] = await Promise.all([
+        fetch(`/api/v1/mobility/requests?company_id=${encodeURIComponent(cid)}`, { credentials: "include" }),
+        fetch(`/api/v1/mobility/options?company_id=${encodeURIComponent(cid)}`, { credentials: "include" }),
+      ]);
       if (!res.ok) throw new Error(await res.text());
       setRequests(await res.json());
+      if (optRes.ok) setOptions(await optRes.json());
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Failed to load mobility requests");
     } finally {
@@ -181,55 +192,69 @@ export default function MobilityPage() {
           <option value="PermanentTransfer">{isAr ? "نقل موظف (دائم)" : "Permanent Transfer"}</option>
           <option value="TemporarySecondment">{isAr ? "إعارة موظف (مؤقتة)" : "Temporary Secondment"}</option>
         </select>
-        <input
-          placeholder={isAr ? "معرّف الموظف" : "Employee ID"}
+        <select
           value={form.employee_id}
-          onChange={(e) => setForm({ ...form, employee_id: e.target.value })}
+          onChange={(e) => {
+            const emp = options.employees.find((x) => x.id === e.target.value);
+            setForm({
+              ...form,
+              employee_id: e.target.value,
+              revision_id: emp?.revision_id ?? "",
+              source_assignment_id: emp?.assignment_id ?? "",
+            });
+          }}
           className="border rounded px-2 py-1.5 text-sm"
           required
-        />
-        <input
-          placeholder={isAr ? "معرّف المراجعة المعتمدة" : "Revision ID"}
-          value={form.revision_id}
-          onChange={(e) => setForm({ ...form, revision_id: e.target.value })}
-          className="border rounded px-2 py-1.5 text-sm"
-          required
-        />
-        <input
-          placeholder={isAr ? "معرّف التعيين الحالي" : "Source Assignment ID"}
-          value={form.source_assignment_id}
-          onChange={(e) => setForm({ ...form, source_assignment_id: e.target.value })}
-          className="border rounded px-2 py-1.5 text-sm"
-          required
-        />
-        <input
-          placeholder={isAr ? "الشركة الوجهة" : "Destination Company ID"}
+        >
+          <option value="">{isAr ? "اختر الموظف" : "Select Employee"}</option>
+          {options.employees.map((emp) => (
+            <option key={emp.id} value={emp.id}>{emp.name} ({emp.role})</option>
+          ))}
+        </select>
+        <select
           value={form.destination_company_id}
           onChange={(e) => setForm({ ...form, destination_company_id: e.target.value })}
           className="border rounded px-2 py-1.5 text-sm"
           required
-        />
-        <input
-          placeholder={isAr ? "الوحدة الوجهة" : "Destination Unit ID"}
+        >
+          <option value="">{isAr ? "اختر الشركة الوجهة" : "Select Destination Company"}</option>
+          {options.companies.filter((c) => c.id !== companyId).map((c) => (
+            <option key={c.id} value={c.id}>{c.name}</option>
+          ))}
+        </select>
+        <select
           value={form.destination_unit_id}
           onChange={(e) => setForm({ ...form, destination_unit_id: e.target.value })}
           className="border rounded px-2 py-1.5 text-sm"
           required
-        />
-        <input
-          placeholder={isAr ? "الدور المهني في الوجهة" : "Destination Role"}
+        >
+          <option value="">{isAr ? "اختر الوحدة الوجهة" : "Select Destination Unit"}</option>
+          {options.units.filter((u) => !form.destination_company_id || u.company_id === form.destination_company_id).map((u) => (
+            <option key={u.id} value={u.id}>{u.name}</option>
+          ))}
+        </select>
+        <select
           value={form.destination_role}
           onChange={(e) => setForm({ ...form, destination_role: e.target.value })}
           className="border rounded px-2 py-1.5 text-sm"
           required
-        />
-        <input
-          placeholder={isAr ? "مركز التكلفة في الوجهة" : "Destination Cost Center ID"}
+        >
+          <option value="">{isAr ? "اختر الدور المهني" : "Select Destination Role"}</option>
+          {options.roles.map((role) => (
+            <option key={role} value={role}>{role}</option>
+          ))}
+        </select>
+        <select
           value={form.destination_cost_center_id}
           onChange={(e) => setForm({ ...form, destination_cost_center_id: e.target.value })}
           className="border rounded px-2 py-1.5 text-sm"
           required
-        />
+        >
+          <option value="">{isAr ? "اختر مركز التكلفة" : "Select Cost Center"}</option>
+          {options.cost_centers.filter((cc) => !form.destination_company_id || cc.company_id === form.destination_company_id).map((cc) => (
+            <option key={cc.id} value={cc.id}>{cc.name} ({cc.code})</option>
+          ))}
+        </select>
         <input
           placeholder={isAr ? "المبلغ المحجوز" : "Reserved Amount"}
           value={form.reserved_amount}

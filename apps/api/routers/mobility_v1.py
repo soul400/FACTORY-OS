@@ -246,3 +246,89 @@ def mobility_history(request_id: str, company_id: str, request: Request, db: Ses
         }
         for e in events
     ]
+
+
+@router.get("/options")
+def mobility_options(company_id: str, request: Request, db: Session = Depends(get_db)):
+    actor_id = getattr(request.state, "operator_id", None)
+    if not actor_id:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    require_company_role(db, actor_id, company_id, {"owner", "manager", "operator"})
+    from sqlalchemy import text
+    companies = db.execute(text("SELECT id, name FROM virtual_companies WHERE status = 'Active' ORDER BY name")).mappings().all()
+    employees = db.execute(
+        text(
+            "SELECT e.id, e.name, r.id AS revision_id, ca.id AS assignment_id, ca.role "
+            "FROM employees e "
+            "JOIN employee_revisions r ON r.employee_id = e.id AND r.state = 'TechnicallyValidated' "
+            "JOIN company_assignments ca ON ca.agent_id = r.agent_id AND ca.version_id = r.agent_version_id AND ca.company_id = :cid AND ca.ended_at IS NULL "
+            "ORDER BY e.name"
+        ),
+        {"cid": company_id},
+    ).mappings().all()
+    units = db.execute(text("SELECT id, company_id, name FROM company_units ORDER BY name")).mappings().all()
+    cost_centers = db.execute(text("SELECT id, company_id, name, code FROM company_cost_centers ORDER BY name")).mappings().all()
+    return {
+        "companies": [dict(c) for c in companies],
+        "employees": [dict(e) for e in employees],
+        "units": [dict(u) for u in units],
+        "cost_centers": [dict(cc) for cc in cost_centers],
+        "roles": ["Sports Analyst", "Guest Editor", "Marketing Lead", "Research Specialist", "Content Producer"],
+    }
+
+
+@router.post("/requests/{request_id}/extensions")
+def request_extension(request_id: str, body: MobilityExtendBody, request: Request, db: Session = Depends(get_db)):
+    actor_id = getattr(request.state, "operator_id", None)
+    if not actor_id:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    require_company_role(db, actor_id, body.company_id, {"owner", "manager"})
+    try:
+        ext = mobility_service.request_extension(
+            db, mobility_request_id=request_id, company_id=body.company_id, requested_by=actor_id, new_end_at=body.new_end_at
+        )
+        db.commit()
+        return {"id": ext.id, "status": ext.status}
+    except (ValueError, PermissionError) as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/extensions/{extension_id}/source-decision")
+def decide_extension_source(extension_id: str, body: MobilityDecisionBody, request: Request, db: Session = Depends(get_db)):
+    actor_id = getattr(request.state, "operator_id", None)
+    if not actor_id:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    require_company_role(db, actor_id, body.company_id, {"owner", "manager"})
+    try:
+        ext = mobility_service.decide_extension_source(
+            db, extension_id=extension_id, company_id=body.company_id, reviewer_id=actor_id, decision=body.decision
+        )
+        db.commit()
+        return {"id": ext.id, "status": ext.status}
+    except PermissionError as exc:
+        db.rollback()
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/extensions/{extension_id}/destination-decision")
+def decide_extension_destination(extension_id: str, body: MobilityDecisionBody, request: Request, db: Session = Depends(get_db)):
+    actor_id = getattr(request.state, "operator_id", None)
+    if not actor_id:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    require_company_role(db, actor_id, body.company_id, {"owner", "manager"})
+    try:
+        ext = mobility_service.decide_extension_destination(
+            db, extension_id=extension_id, company_id=body.company_id, reviewer_id=actor_id, decision=body.decision
+        )
+        db.commit()
+        return {"id": ext.id, "status": ext.status}
+    except PermissionError as exc:
+        db.rollback()
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc))

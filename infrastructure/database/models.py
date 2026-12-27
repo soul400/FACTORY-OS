@@ -887,3 +887,18 @@ class EmployeeMobilityEvent(Base):
     to_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
     details: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class EmployeeMobilityExtension(Base):
+    __tablename__ = "employee_mobility_extensions"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    mobility_request_id: Mapped[str] = mapped_column(String(64), ForeignKey("employee_mobility_requests.id"), index=True)
+    requested_by: Mapped[str] = mapped_column(String(120))
+    new_end_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(32), default="PendingSourceApproval", index=True)
+    source_decision: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    source_reviewer_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    destination_decision: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    destination_reviewer_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

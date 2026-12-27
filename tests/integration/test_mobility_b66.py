@@ -481,3 +481,62 @@ def test_b66_runtime_active_future_and_expired_secondment_denial(isolated_client
         t_exp_done = db.get(Task, "t-b66-rt-exp")
         assert t_exp_done.status == "Failed"
         assert t_exp_done.failure_category == "mobility_expired"
+
+
+def test_b66_controlled_extension_and_missing_certificate_denial(isolated_clients):
+    ctx = _setup_two_companies_and_employee("b66-ext-owner")
+    now = datetime.now(timezone.utc)
+
+    with SessionLocal() as db:
+        # 1. Missing certificate is rejected by evaluate_qualification_gaps
+        gaps = mobility_service.evaluate_qualification_gaps(
+            db, employee_id=ctx["emp_id"], revision_id="missing-rev-id", destination_company_id=ctx["comp_b_id"], destination_role="Sports Analyst"
+        )
+        assert gaps["eligible"] is False
+        assert "missing_required_certificate" in gaps["gaps"]
+
+    with SessionLocal() as db:
+        mob = mobility_service.request_mobility(
+            db,
+            mobility_type="TemporarySecondment",
+            employee_id=ctx["emp_id"],
+            revision_id=ctx["rev_id"],
+            source_company_id=ctx["comp_a_id"],
+            source_assignment_id=ctx["assign_a_id"],
+            destination_company_id=ctx["comp_b_id"],
+            destination_unit_id=ctx["unit_b_id"],
+            destination_role="Guest Editor",
+            destination_cost_center_id=ctx["cc_b_id"],
+            requested_by="ext-req",
+            start_at=now,
+            end_at=now + timedelta(days=5),
+            reserved_amount=Decimal("50.00"),
+        )
+        mobility_service.approve_source_mobility(
+            db, mobility_request_id=mob.id, company_id=ctx["comp_a_id"], reviewer_id="ext-src", decision="Approved"
+        )
+        mobility_service.approve_destination_mobility(
+            db, mobility_request_id=mob.id, company_id=ctx["comp_b_id"], reviewer_id="ext-dst", decision="Approved"
+        )
+        mobility_service.execute_mobility(db, mobility_request_id=mob.id, actor_id="ext-exec")
+        db.commit()
+
+        orig_end = mob.end_at
+        ext = mobility_service.request_extension(
+            db, mobility_request_id=mob.id, company_id=ctx["comp_b_id"], requested_by="ext-requester", new_end_at=now + timedelta(days=12)
+        )
+        assert ext.status == "PendingSourceApproval"
+        assert db.get(type(mob), mob.id).end_at == orig_end
+
+        mobility_service.decide_extension_source(
+            db, extension_id=ext.id, company_id=ctx["comp_a_id"], reviewer_id="ext-src-rev", decision="Approved"
+        )
+        assert ext.status == "PendingDestinationApproval"
+        assert db.get(type(mob), mob.id).end_at == orig_end
+
+        mobility_service.decide_extension_destination(
+            db, extension_id=ext.id, company_id=ctx["comp_b_id"], reviewer_id="ext-dst-rev", decision="Approved"
+        )
+        db.commit()
+        assert ext.status == "Approved"
+        assert db.get(type(mob), mob.id).end_at > orig_end
