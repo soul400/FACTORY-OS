@@ -97,14 +97,23 @@ def evaluate_qualification_gaps(
         )
         revoked_ids = {e.certificate_id for e in events if e.action == "Revoked"}
         suspended_ids = {e.certificate_id for e in events if e.action == "Suspended"}
-        valid_certs = [c for c in certs if c.id not in revoked_ids and c.id not in suspended_ids]
+        valid_certs = [
+            c for c in certs
+            if c.id not in revoked_ids
+            and c.id not in suspended_ids
+            and (getattr(c, "expires_at", None) is None or c.expires_at > now)
+        ]
         if not valid_certs:
             if revoked_ids:
                 gaps.append("certificate_revoked")
             elif suspended_ids:
                 gaps.append("certificate_suspended")
+            elif any(getattr(c, "expires_at", None) is not None and c.expires_at <= now for c in certs):
+                gaps.append("certificate_expired")
             else:
                 gaps.append("no_active_unexpired_certificate")
+    if not destination_role or not destination_role.strip():
+        gaps.append("missing_destination_role")
 
     return {
         "eligible": len(gaps) == 0,

@@ -78,6 +78,15 @@ export default function MobilityPage() {
   }
 
   useEffect(() => {
+    fetch("/api/v1/mobility/options", { credentials: "include" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data) setOptions(data);
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
     if (companyId) loadRequests(companyId);
   }, [companyId]);
 
@@ -260,6 +269,22 @@ export default function MobilityPage() {
           ))}
         </select>
         <input
+          type="datetime-local"
+          aria-label={isAr ? "تاريخ البدء" : "Start Date"}
+          value={form.start_at}
+          onChange={(e) => setForm({ ...form, start_at: e.target.value })}
+          className="border rounded px-2 py-1.5 text-sm"
+          required
+        />
+        <input
+          type="datetime-local"
+          aria-label={isAr ? "تاريخ الانتهاء" : "End Date"}
+          value={form.end_at}
+          onChange={(e) => setForm({ ...form, end_at: e.target.value })}
+          className="border rounded px-2 py-1.5 text-sm"
+          required={form.mobility_type === "TemporarySecondment"}
+        />
+        <input
           placeholder={isAr ? "المبلغ المحجوز" : "Reserved Amount"}
           value={form.reserved_amount}
           onChange={(e) => setForm({ ...form, reserved_amount: e.target.value })}
@@ -333,13 +358,27 @@ export default function MobilityPage() {
                 </button>
               )}
               {r.status === "InProgress" && (
-                <button
-                  type="button"
-                  onClick={() => handleAction(r.id, `return?company_id=${encodeURIComponent(r.source_company_id)}`, { reason: "Early return" })}
-                  className="px-2.5 py-1 rounded bg-amber-600 text-white text-xs"
-                >
-                  {isAr ? "إعادة الموظف" : "Return Employee"}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleAction(r.id, "extensions", {
+                        company_id: r.destination_company_id,
+                        new_end_at: new Date(Date.now() + 7 * 86400000).toISOString(),
+                      })
+                    }
+                    className="px-2.5 py-1 rounded bg-purple-600 text-white text-xs"
+                  >
+                    {isAr ? "تمديد الإعارة" : "Request Extension"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleAction(r.id, `return?company_id=${encodeURIComponent(r.source_company_id)}`, { reason: "Early return" })}
+                    className="px-2.5 py-1 rounded bg-amber-600 text-white text-xs"
+                  >
+                    {isAr ? "إعادة الموظف" : "Return Employee"}
+                  </button>
+                </>
               )}
               <button
                 type="button"
