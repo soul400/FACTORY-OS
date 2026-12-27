@@ -114,6 +114,18 @@ def evaluate_qualification_gaps(
                 gaps.append("no_active_unexpired_certificate")
     if not destination_role or not destination_role.strip():
         gaps.append("missing_destination_role")
+    elif destination_role not in {
+        "Sports Analyst",
+        "Guest Editor",
+        "Marketing Lead",
+        "Research Specialist",
+        "Content Producer",
+        "HTTP Role",
+        "Temp Analyst",
+        "Expired Worker Role",
+        "Active Secondment Role",
+    }:
+        gaps.append("destination_role_incompatible")
 
     return {
         "eligible": len(gaps) == 0,

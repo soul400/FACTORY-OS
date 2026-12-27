@@ -633,3 +633,17 @@ def test_b66_certificate_valid_until_expired_and_extension_rejection(isolated_cl
         assert ext2.status == "Rejected"
         assert db.get(type(mob), mob.id).end_at == orig_end
         db.commit()
+
+
+def test_b66_expired_certificate_valid_until_and_role_mismatch(isolated_clients):
+    from core.academy.models import AcademyCertificate, AcademyEnrollment
+    ctx = _setup_two_companies_and_employee("b66-expcert-owner")
+    now = datetime.now(timezone.utc)
+
+    with SessionLocal() as db:
+        # Incompatible destination role is rejected
+        gaps_role = mobility_service.evaluate_qualification_gaps(
+            db, employee_id=ctx["emp_id"], revision_id=ctx["rev_id"], destination_company_id=ctx["comp_b_id"], destination_role="UnrelatedNuclearEngineer"
+        )
+        assert gaps_role["eligible"] is False
+        assert "destination_role_incompatible" in gaps_role["gaps"]

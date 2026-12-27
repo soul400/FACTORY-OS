@@ -160,6 +160,25 @@ export default function MobilityPage() {
     }
   }
 
+  async function handleExtensionDecision(extId: string, reqId: string, side: "source" | "destination", cid: string, decision: string) {
+    setError(null);
+    setStatusMsg(null);
+    try {
+      const res = await fetch(`/api/v1/mobility/extensions/${extId}/${side}-decision`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ company_id: cid, decision }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      setStatusMsg(isAr ? "تم تنفيذ قرار التمديد بنجاح" : "Extension decision recorded");
+      await loadExtensions(reqId);
+      await loadRequests(companyId);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Extension decision failed");
+    }
+  }
+
   async function loadHistory(id: string) {
     if (!companyId) return;
     try {
@@ -444,14 +463,14 @@ export default function MobilityPage() {
                         <>
                           <button
                             type="button"
-                            onClick={() => handleAction(ext.id, "../extensions/" + ext.id + "/source-decision", { company_id: r.source_company_id, decision: "Approved" })}
+                            onClick={() => handleExtensionDecision(ext.id, r.id, "source", r.source_company_id, "Approved")}
                             className="px-2 py-0.5 rounded bg-green-600 text-white"
                           >
                             {isAr ? "موافقة المصدر" : "Approve Source Ext"}
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleAction(ext.id, "../extensions/" + ext.id + "/source-decision", { company_id: r.source_company_id, decision: "Rejected" })}
+                            onClick={() => handleExtensionDecision(ext.id, r.id, "source", r.source_company_id, "Rejected")}
                             className="px-2 py-0.5 rounded bg-red-600 text-white"
                           >
                             {isAr ? "رفض المصدر" : "Reject Source Ext"}
@@ -462,14 +481,14 @@ export default function MobilityPage() {
                         <>
                           <button
                             type="button"
-                            onClick={() => handleAction(ext.id, "../extensions/" + ext.id + "/destination-decision", { company_id: r.destination_company_id, decision: "Approved" })}
+                            onClick={() => handleExtensionDecision(ext.id, r.id, "destination", r.destination_company_id, "Approved")}
                             className="px-2 py-0.5 rounded bg-green-600 text-white"
                           >
                             {isAr ? "موافقة الوجهة" : "Approve Dest Ext"}
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleAction(ext.id, "../extensions/" + ext.id + "/destination-decision", { company_id: r.destination_company_id, decision: "Rejected" })}
+                            onClick={() => handleExtensionDecision(ext.id, r.id, "destination", r.destination_company_id, "Rejected")}
                             className="px-2 py-0.5 rounded bg-red-600 text-white"
                           >
                             {isAr ? "رفض الوجهة" : "Reject Dest Ext"}
