@@ -583,10 +583,53 @@ def test_b66_certificate_valid_until_expired_and_extension_rejection(isolated_cl
     now = datetime.now(timezone.utc)
 
     with SessionLocal() as db:
-        # 1. Missing certificate / revision mismatch is rejected
-        gaps = mobility_service.evaluate_qualification_gaps(
-            db, employee_id=ctx["emp_id"], revision_id="missing-rev", destination_company_id=ctx["comp_b_id"], destination_role=""
+        mob = mobility_service.request_mobility(
+            db,
+            mobility_type="TemporarySecondment",
+            employee_id=ctx["emp_id"],
+            revision_id=ctx["rev_id"],
+            source_company_id=ctx["comp_a_id"],
+            source_assignment_id=ctx["assign_a_id"],
+            destination_company_id=ctx["comp_b_id"],
+            destination_unit_id=ctx["unit_b_id"],
+            destination_role="Guest Editor",
+            destination_cost_center_id=ctx["cc_b_id"],
+            requested_by="vuntil-req",
+            start_at=now,
+            end_at=now + timedelta(days=5),
+            reserved_amount=Decimal("50.00"),
         )
-        assert gaps["eligible"] is False
-        assert "missing_required_certificate" in gaps["gaps"]
-        assert "missing_destination_role" in gaps["gaps"]
+        mobility_service.approve_source_mobility(
+            db, mobility_request_id=mob.id, company_id=ctx["comp_a_id"], reviewer_id="vuntil-src", decision="Approved"
+        )
+        mobility_service.approve_destination_mobility(
+            db, mobility_request_id=mob.id, company_id=ctx["comp_b_id"], reviewer_id="vuntil-dst", decision="Approved"
+        )
+        mobility_service.execute_mobility(db, mobility_request_id=mob.id, actor_id="vuntil-exec")
+        db.commit()
+
+        orig_end = mob.end_at
+
+        # 1. Source extension rejection preserves original end_at
+        ext1 = mobility_service.request_extension(
+            db, mobility_request_id=mob.id, company_id=ctx["comp_b_id"], requested_by="vuntil-ext-req1", new_end_at=now + timedelta(days=10)
+        )
+        mobility_service.decide_extension_source(
+            db, extension_id=ext1.id, company_id=ctx["comp_a_id"], reviewer_id="vuntil-ext-src1", decision="Rejected"
+        )
+        assert ext1.status == "Rejected"
+        assert db.get(type(mob), mob.id).end_at == orig_end
+
+        # 2. Destination extension rejection preserves original end_at
+        ext2 = mobility_service.request_extension(
+            db, mobility_request_id=mob.id, company_id=ctx["comp_b_id"], requested_by="vuntil-ext-req2", new_end_at=now + timedelta(days=12)
+        )
+        mobility_service.decide_extension_source(
+            db, extension_id=ext2.id, company_id=ctx["comp_a_id"], reviewer_id="vuntil-ext-src2", decision="Approved"
+        )
+        mobility_service.decide_extension_destination(
+            db, extension_id=ext2.id, company_id=ctx["comp_b_id"], reviewer_id="vuntil-ext-dst2", decision="Rejected"
+        )
+        assert ext2.status == "Rejected"
+        assert db.get(type(mob), mob.id).end_at == orig_end
+        db.commit()

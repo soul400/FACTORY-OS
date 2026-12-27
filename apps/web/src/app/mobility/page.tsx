@@ -24,6 +24,16 @@ type MobilityEventItem = {
   created_at: string;
 };
 
+type MobilityExtensionItem = {
+  id: string;
+  mobility_request_id: string;
+  requested_by: string;
+  new_end_at: string;
+  status: string;
+  source_decision: string | null;
+  destination_decision: string | null;
+};
+
 type MobilityOptions = {
   companies: { id: string; name: string }[];
   employees: { id: string; name: string; revision_id: string; assignment_id: string; role: string }[];
@@ -42,6 +52,7 @@ export default function MobilityPage() {
   const [selectedHistory, setSelectedHistory] = useState<MobilityEventItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [extEndAt, setExtEndAt] = useState("");
+  const [extensionsByReq, setExtensionsByReq] = useState<Record<string, MobilityExtensionItem[]>>({});
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -130,6 +141,22 @@ export default function MobilityPage() {
       await loadRequests(companyId);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Action failed");
+    }
+  }
+
+  async function loadExtensions(reqId: string) {
+    if (!companyId) return;
+    try {
+      const res = await fetch(
+        `/api/v1/mobility/requests/${reqId}/extensions?company_id=${encodeURIComponent(companyId)}`,
+        { credentials: "include" }
+      );
+      if (res.ok) {
+        const rows = await res.json();
+        setExtensionsByReq((prev) => ({ ...prev, [reqId]: rows }));
+      }
+    } catch {
+      // ignore
     }
   }
 
@@ -369,12 +396,16 @@ export default function MobilityPage() {
                   />
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      if (!extEndAt) {
+                        setError(isAr ? "يرجى تحديد تاريخ التمديد المقترح" : "Please select proposed extension end date");
+                        return;
+                      }
                       handleAction(r.id, "extensions", {
                         company_id: r.destination_company_id,
-                        new_end_at: extEndAt ? new Date(extEndAt).toISOString() : new Date(Date.now() + 7 * 86400000).toISOString(),
-                      })
-                    }
+                        new_end_at: new Date(extEndAt).toISOString(),
+                      });
+                    }}
                     className="px-2.5 py-1 rounded bg-purple-600 text-white text-xs"
                   >
                     {isAr ? "تمديد الإعارة" : "Request Extension"}
@@ -390,12 +421,66 @@ export default function MobilityPage() {
               )}
               <button
                 type="button"
+                onClick={() => loadExtensions(r.id)}
+                className="px-2.5 py-1 rounded border text-xs"
+              >
+                {isAr ? "طلبات التمديد" : "Extensions"}
+              </button>
+              <button
+                type="button"
                 onClick={() => loadHistory(r.id)}
                 className="px-2.5 py-1 rounded border text-xs"
               >
                 {isAr ? "سجل التنقلات" : "Mobility History"}
               </button>
             </div>
+            {(extensionsByReq[r.id] || []).length > 0 && (
+              <div className="w-full pt-2 border-t space-y-1">
+                {(extensionsByReq[r.id] || []).map((ext) => (
+                  <div key={ext.id} className="flex flex-wrap items-center justify-between gap-2 text-xs bg-gray-50 p-2 rounded">
+                    <span>{ext.status} — {ext.new_end_at} ({ext.requested_by})</span>
+                    <div className="flex gap-1">
+                      {ext.status === "PendingSourceApproval" && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleAction(ext.id, "../extensions/" + ext.id + "/source-decision", { company_id: r.source_company_id, decision: "Approved" })}
+                            className="px-2 py-0.5 rounded bg-green-600 text-white"
+                          >
+                            {isAr ? "موافقة المصدر" : "Approve Source Ext"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleAction(ext.id, "../extensions/" + ext.id + "/source-decision", { company_id: r.source_company_id, decision: "Rejected" })}
+                            className="px-2 py-0.5 rounded bg-red-600 text-white"
+                          >
+                            {isAr ? "رفض المصدر" : "Reject Source Ext"}
+                          </button>
+                        </>
+                      )}
+                      {ext.status === "PendingDestinationApproval" && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleAction(ext.id, "../extensions/" + ext.id + "/destination-decision", { company_id: r.destination_company_id, decision: "Approved" })}
+                            className="px-2 py-0.5 rounded bg-green-600 text-white"
+                          >
+                            {isAr ? "موافقة الوجهة" : "Approve Dest Ext"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleAction(ext.id, "../extensions/" + ext.id + "/destination-decision", { company_id: r.destination_company_id, decision: "Rejected" })}
+                            className="px-2 py-0.5 rounded bg-red-600 text-white"
+                          >
+                            {isAr ? "رفض الوجهة" : "Reject Dest Ext"}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         ))}
       </section>
