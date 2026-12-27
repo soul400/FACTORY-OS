@@ -448,10 +448,12 @@ def execute_mobility(db: Session, *, mobility_request_id: str, actor_id: str) ->
         .filter_by(mobility_request_id=req.id, side="Destination", decision="Approved")
         .first()
     )
+    if not dest_approval:
+        raise ValueError("Independent destination approval is required")
     db.add(
         PlacementAuthorization(
             placement_request_id=dest_req.id,
-            reviewer_id=dest_approval.reviewer_id if dest_approval else actor_id,
+            reviewer_id=dest_approval.reviewer_id,
             decision="Approved",
             reason=f"B6.6 {req.mobility_type}",
         )

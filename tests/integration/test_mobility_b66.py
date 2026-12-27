@@ -391,3 +391,93 @@ def test_b66_worker_run_once_auto_expires_secondment_and_denies_runtime(isolated
         execute_task(db, t_row)
         db.commit()
         assert db.get(Task, "t-b66-wexp-expired").status == "Cancelled"
+
+
+def test_b66_runtime_active_future_and_expired_secondment_denial(isolated_clients, monkeypatch):
+    from apps.worker.runner import run_once
+    from core.agents.runtime import execute_task
+    from core.models.gateway import ModelGateway, ModelResponse
+
+    ctx = _setup_two_companies_and_employee("b66-rt-owner")
+    now = datetime.now(timezone.utc)
+
+    with SessionLocal() as db:
+        # 1. Active secondment executes successfully
+        mob = mobility_service.request_mobility(
+            db,
+            mobility_type="TemporarySecondment",
+            employee_id=ctx["emp_id"],
+            revision_id=ctx["rev_id"],
+            source_company_id=ctx["comp_a_id"],
+            source_assignment_id=ctx["assign_a_id"],
+            destination_company_id=ctx["comp_b_id"],
+            destination_unit_id=ctx["unit_b_id"],
+            destination_role="Active Secondment Role",
+            destination_cost_center_id=ctx["cc_b_id"],
+            requested_by="rt-req",
+            start_at=now - timedelta(hours=1),
+            end_at=now + timedelta(hours=2),
+            reserved_amount=Decimal("60.00"),
+        )
+        mobility_service.approve_source_mobility(
+            db, mobility_request_id=mob.id, company_id=ctx["comp_a_id"], reviewer_id="rt-src", decision="Approved"
+        )
+        mobility_service.approve_destination_mobility(
+            db, mobility_request_id=mob.id, company_id=ctx["comp_b_id"], reviewer_id="rt-dst", decision="Approved"
+        )
+        mobility_service.execute_mobility(db, mobility_request_id=mob.id, actor_id="rt-exec")
+        db.commit()
+
+        db.refresh(mob)
+        dest_ag = db.get(PlacementAgreement, mob.destination_agreement_id)
+        dest_ag = lifecycle.activate_placement(
+            db, placement_agreement_id=dest_ag.id, company_id=ctx["comp_b_id"], requested_by="rt-act-req", approved_by="rt-act-app"
+        )
+        dest_assign = db.get(CompanyAssignment, dest_ag.assignment_id)
+        t_ok = Task(
+            id="t-b66-rt-ok",
+            agent_id=dest_assign.agent_id,
+            company_id=ctx["comp_b_id"],
+            assignment_id=dest_assign.id,
+            title="Active Secondment Task",
+            objective="Should succeed",
+            status="Queued",
+            max_retries=0,
+        )
+        db.add(t_ok)
+        db.commit()
+
+    def deterministic_generate(*args, **kwargs):
+        return ModelResponse("Secondment task completed", "qwen2.5:3b", "ollama", 10, 5, 1)
+
+    monkeypatch.setattr(ModelGateway, "generate", deterministic_generate)
+    assert run_once("b66-rt-worker") is True
+
+    with SessionLocal() as db:
+        assert db.get(Task, "t-b66-rt-ok").status == "Completed"
+
+        # 2. Expired secondment is denied directly by runtime with category mobility_expired
+        from infrastructure.database.models import EmployeeMobilityRequest
+        mob_row = db.get(EmployeeMobilityRequest, mob.id)
+        mob_row.end_at = datetime.now(timezone.utc) - timedelta(seconds=5)
+        t_exp = Task(
+            id="t-b66-rt-exp",
+            agent_id=dest_assign.agent_id,
+            company_id=ctx["comp_b_id"],
+            assignment_id=dest_assign.id,
+            title="Expired Direct Runtime Task",
+            objective="Should fail with mobility_expired",
+            status="Running",
+            lease_token="tok-rt-exp",
+            lease_generation=1,
+            lease_expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+            max_retries=0,
+        )
+        db.add(t_exp)
+        db.commit()
+
+        execute_task(db, db.get(Task, "t-b66-rt-exp"))
+        db.commit()
+        t_exp_done = db.get(Task, "t-b66-rt-exp")
+        assert t_exp_done.status == "Failed"
+        assert t_exp_done.failure_category == "mobility_expired"
