@@ -317,3 +317,77 @@ def test_b66_authenticated_http_rbac_and_cross_company_isolation(isolated_client
     r_hist = http_client.get(f"/api/v1/mobility/requests/{req_id}/history?company_id={ctx['comp_a_id']}", headers=hdrs)
     assert r_hist.status_code == 200
     assert len(r_hist.json()) >= 1
+
+
+def test_b66_worker_run_once_auto_expires_secondment_and_denies_runtime(isolated_clients, monkeypatch):
+    from apps.worker.runner import run_once
+    from core.agents.runtime import RuntimeDenied, execute_task
+    from core.models.gateway import ModelGateway
+
+    ctx = _setup_two_companies_and_employee("b66-wexp-owner")
+    now = datetime.now(timezone.utc)
+
+    with SessionLocal() as db:
+        mob = mobility_service.request_mobility(
+            db,
+            mobility_type="TemporarySecondment",
+            employee_id=ctx["emp_id"],
+            revision_id=ctx["rev_id"],
+            source_company_id=ctx["comp_a_id"],
+            source_assignment_id=ctx["assign_a_id"],
+            destination_company_id=ctx["comp_b_id"],
+            destination_unit_id=ctx["unit_b_id"],
+            destination_role="Expired Worker Role",
+            destination_cost_center_id=ctx["cc_b_id"],
+            requested_by="wexp-req",
+            start_at=now - timedelta(days=3),
+            end_at=now - timedelta(minutes=2),
+            reserved_amount=Decimal("80.00"),
+        )
+        mobility_service.approve_source_mobility(
+            db, mobility_request_id=mob.id, company_id=ctx["comp_a_id"], reviewer_id="wexp-src", decision="Approved"
+        )
+        mobility_service.approve_destination_mobility(
+            db, mobility_request_id=mob.id, company_id=ctx["comp_b_id"], reviewer_id="wexp-dst", decision="Approved"
+        )
+        mobility_service.execute_mobility(db, mobility_request_id=mob.id, actor_id="wexp-exec")
+        db.commit()
+
+        db.refresh(mob)
+        dest_ag = db.get(PlacementAgreement, mob.destination_agreement_id)
+        dest_ag = lifecycle.activate_placement(
+            db, placement_agreement_id=dest_ag.id, company_id=ctx["comp_b_id"], requested_by="wexp-act-req", approved_by="wexp-act-app"
+        )
+        dest_assign = db.get(CompanyAssignment, dest_ag.assignment_id)
+        t = Task(
+            id="t-b66-wexp-expired",
+            agent_id=dest_assign.agent_id,
+            company_id=ctx["comp_b_id"],
+            assignment_id=dest_assign.id,
+            title="Expired Secondment Task",
+            objective="Must be denied",
+            status="Running",
+            lease_token="tok-wexp-1",
+            lease_generation=1,
+            lease_expires_at=now + timedelta(minutes=5),
+            max_retries=0,
+        )
+        db.add(t)
+        db.commit()
+
+    def should_not_run(*args, **kwargs):
+        raise AssertionError("ModelGateway.generate must not run for expired secondment")
+
+    monkeypatch.setattr(ModelGateway, "generate", should_not_run)
+    # Worker run_once() automatically expires the secondment before claiming
+    run_once("b66-exp-worker")
+
+    with SessionLocal() as db:
+        from infrastructure.database.models import EmployeeMobilityRequest
+        mob_row = db.get(EmployeeMobilityRequest, mob.id)
+        assert mob_row.status == "Returned"
+        t_row = db.get(Task, "t-b66-wexp-expired")
+        assert t_row.status == "CancellationRequested"
+        execute_task(db, t_row)
+        db.commit()
+        assert db.get(Task, "t-b66-wexp-expired").status == "Cancelled"

@@ -68,6 +68,21 @@ def _execute_local_tool(tool_name: str, input_payload: dict, workspace_root: Pat
 def _check_policy(db, task):
     if task.status == "CancellationRequested":
         raise Cancelled()
+    if getattr(task, "assignment_id", None) and getattr(task, "company_id", None):
+        from infrastructure.database.models import EmployeeMobilityRequest
+        mob = (
+            db.query(EmployeeMobilityRequest)
+            .filter(
+                EmployeeMobilityRequest.destination_assignment_id == task.assignment_id,
+                EmployeeMobilityRequest.destination_company_id == task.company_id,
+                EmployeeMobilityRequest.mobility_type == "TemporarySecondment",
+            )
+            .first()
+        )
+        if mob is not None:
+            now_dt = datetime.now(timezone.utc)
+            if mob.status != "InProgress" or now_dt < mob.start_at or (mob.end_at is not None and now_dt >= mob.end_at):
+                raise RuntimeDenied("Secondment period is not active", category="mobility_expired")
     agent = db.query(Agent).filter_by(id=task.agent_id).populate_existing().first()
     if agent and agent.manufactured:
         from core.workforce.service import validation_agent

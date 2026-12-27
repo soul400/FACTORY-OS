@@ -171,7 +171,12 @@ def execute_mobility(request_id: str, company_id: str, request: Request, db: Ses
     actor_id = getattr(request.state, "operator_id", None)
     if not actor_id:
         raise HTTPException(status_code=401, detail="Authentication required")
-    require_company_role(db, actor_id, company_id, {"owner", "manager"})
+    req = db.get(EmployeeMobilityRequest, request_id)
+    if not req:
+        raise HTTPException(status_code=404, detail="Mobility request not found")
+    if company_id != req.destination_company_id:
+        raise HTTPException(status_code=403, detail="Only destination company may execute mobility")
+    require_company_role(db, actor_id, req.destination_company_id, {"owner", "manager"})
     try:
         ag = mobility_service.execute_mobility(db, mobility_request_id=request_id, actor_id=actor_id)
         db.commit()
@@ -203,6 +208,11 @@ def return_secondment(request_id: str, company_id: str, body: MobilityReturnBody
     actor_id = getattr(request.state, "operator_id", None)
     if not actor_id:
         raise HTTPException(status_code=401, detail="Authentication required")
+    req = db.get(EmployeeMobilityRequest, request_id)
+    if not req:
+        raise HTTPException(status_code=404, detail="Mobility request not found")
+    if company_id not in {req.source_company_id, req.destination_company_id}:
+        raise HTTPException(status_code=403, detail="Company not authorized for this mobility request")
     require_company_role(db, actor_id, company_id, {"owner", "manager"})
     try:
         req = mobility_service.return_secondment(db, mobility_request_id=request_id, actor_id=actor_id, reason=body.reason)

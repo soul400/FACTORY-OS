@@ -443,10 +443,15 @@ def execute_mobility(db: Session, *, mobility_request_id: str, actor_id: str) ->
         )
     )
 
+    dest_approval = (
+        db.query(EmployeeMobilityApproval)
+        .filter_by(mobility_request_id=req.id, side="Destination", decision="Approved")
+        .first()
+    )
     db.add(
         PlacementAuthorization(
             placement_request_id=dest_req.id,
-            reviewer_id=actor_id,
+            reviewer_id=dest_approval.reviewer_id if dest_approval else actor_id,
             decision="Approved",
             reason=f"B6.6 {req.mobility_type}",
         )
@@ -536,6 +541,16 @@ def extend_secondment(
         mob_ag.end_at = new_end_at
         mob_ag.status = "Extended"
         mob_ag.updated_at = _utcnow()
+    if req.destination_agreement_id:
+        dest_ag = db.get(PlacementAgreement, req.destination_agreement_id)
+        if dest_ag:
+            pr = db.get(PlacementRequest, dest_ag.placement_request_id)
+            if pr:
+                pr.end_at = new_end_at
+            db.query(EmployeeCapacityWindow).filter(
+                EmployeeCapacityWindow.placement_request_id == dest_ag.placement_request_id,
+                EmployeeCapacityWindow.status == "Reserved",
+            ).update({EmployeeCapacityWindow.end_at: new_end_at}, synchronize_session=False)
     _log_event(
         db,
         mobility_request_id=req.id,
