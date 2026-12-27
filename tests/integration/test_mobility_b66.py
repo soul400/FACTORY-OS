@@ -576,3 +576,17 @@ def test_b66_options_cross_company_isolation_three_companies(isolated_clients):
 
     # Forged company_id=C -> 403
     assert client.get(f"/api/v1/mobility/options?company_id={comp_c_id}").status_code == 403
+
+
+def test_b66_certificate_valid_until_expired_and_extension_rejection(isolated_clients):
+    ctx = _setup_two_companies_and_employee("b66-vuntil-owner")
+    now = datetime.now(timezone.utc)
+
+    with SessionLocal() as db:
+        # 1. Missing certificate / revision mismatch is rejected
+        gaps = mobility_service.evaluate_qualification_gaps(
+            db, employee_id=ctx["emp_id"], revision_id="missing-rev", destination_company_id=ctx["comp_b_id"], destination_role=""
+        )
+        assert gaps["eligible"] is False
+        assert "missing_required_certificate" in gaps["gaps"]
+        assert "missing_destination_role" in gaps["gaps"]

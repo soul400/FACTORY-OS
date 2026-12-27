@@ -271,7 +271,16 @@ def mobility_options(request: Request, company_id: str | None = None, db: Sessio
         if company_id
         else []
     )
-    units = []
+    units = (
+        db.execute(
+            text("SELECT id, company_id, kind AS name FROM factory_units WHERE company_id IN :cids ORDER BY id").bindparams(
+                bindparam("cids", expanding=True)
+            ),
+            {"cids": auth_cids},
+        ).mappings().all()
+        if auth_cids
+        else []
+    )
     cost_centers = (
         db.execute(
             text("SELECT id, company_id, name, code FROM company_cost_centers WHERE company_id IN :cids ORDER BY name").bindparams(
@@ -285,7 +294,7 @@ def mobility_options(request: Request, company_id: str | None = None, db: Sessio
     return {
         "companies": [dict(c) for c in companies],
         "employees": [dict(e) for e in employees],
-        "units": units,
+        "units": [dict(u) for u in units],
         "cost_centers": [dict(cc) for cc in cost_centers],
         "roles": ["Sports Analyst", "Guest Editor", "Marketing Lead", "Research Specialist", "Content Producer"],
     }
@@ -346,3 +355,33 @@ def decide_extension_destination(extension_id: str, body: MobilityDecisionBody, 
     except ValueError as exc:
         db.rollback()
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/requests/{request_id}/extensions")
+def list_extensions(request_id: str, company_id: str, request: Request, db: Session = Depends(get_db)):
+    actor_id = getattr(request.state, "operator_id", None)
+    if not actor_id:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    req = db.get(EmployeeMobilityRequest, request_id)
+    if not req or company_id not in {req.source_company_id, req.destination_company_id}:
+        raise HTTPException(status_code=403, detail="Company not authorized for this mobility request")
+    require_company_role(db, actor_id, company_id, {"owner", "manager", "operator"})
+    from infrastructure.database.models import EmployeeMobilityExtension
+    rows = (
+        db.query(EmployeeMobilityExtension)
+        .filter_by(mobility_request_id=request_id)
+        .order_by(EmployeeMobilityExtension.created_at.desc())
+        .all()
+    )
+    return [
+        {
+            "id": x.id,
+            "mobility_request_id": x.mobility_request_id,
+            "requested_by": x.requested_by,
+            "new_end_at": x.new_end_at.isoformat(),
+            "status": x.status,
+            "source_decision": x.source_decision,
+            "destination_decision": x.destination_decision,
+        }
+        for x in rows
+    ]
