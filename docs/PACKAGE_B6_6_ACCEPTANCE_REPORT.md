@@ -17,7 +17,7 @@
 | Cross-Company `/options` Isolation (3 Companies) | `apps/api/routers/mobility_v1.py` (`mobility_options`) | `test_b66_options_cross_company_isolation_three_companies` | **PASS** |
 | Controlled Extension & Missing Certificate Denial | `core/mobility/service.py` (`request_extension`, `decide_extension_source`, `decide_extension_destination`, `evaluate_qualification_gaps`), `0025_b6_6_extension_gov` | `test_b66_controlled_extension_and_missing_certificate_denial` | **PASS** |
 | Qualification & Certificate Check | `core/mobility/service.py` (`evaluate_qualification_gaps`) | Covered in all B6.6 request flows | **PASS** |
-| Interactive Bilingual UI (AR/EN) | `apps/web/src/app/mobility/page.tsx`, `apps/api/routers/mobility_v1.py` (`/options`) | `npx tsc --noEmit`, `npm run build`, Playwright (`docs/evidence/b6-6/mobility_ar_rtl.png`) | **PARTIAL** *(Browser reached login gate; full authenticated UI workflow not completed)* |
+| Interactive Bilingual UI (AR/EN) | `apps/web/src/app/mobility/page.tsx`, `apps/web/src/lib/api.ts`, `apps/web/next.config.mjs`, `apps/api/routers/mobility_v1.py` (`/options`) | `npx tsc --noEmit`, `npm run build`, Playwright authenticated E2E (`docs/evidence/b6-6/mobility_ar_rtl.png`, `docs/evidence/b6-6/mobility_en_ltr.png`) | **PASS** |
 
 ## 2. Verification Results
 - **Focused B6.6 Suite (`pytest tests/integration/test_mobility_b66.py -q`):** **8 passed, 0 failed, 0 skipped**.
