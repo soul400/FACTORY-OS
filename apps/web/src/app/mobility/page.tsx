@@ -162,14 +162,18 @@ export default function MobilityPage() {
       <section className="flex flex-wrap gap-3 items-end">
         <div>
           <label className="block text-xs font-medium mb-1">
-            {isAr ? "معرّف الشركة النشطة" : "Active Company ID"}
+            {isAr ? "الشركة النشطة" : "Active Company"}
           </label>
-          <input
+          <select
             value={companyId}
             onChange={(e) => setCompanyId(e.target.value)}
-            placeholder="company-id"
-            className="border rounded px-3 py-1.5 text-sm"
-          />
+            className="border rounded px-3 py-1.5 text-sm min-w-[200px]"
+          >
+            <option value="">{isAr ? "اختر الشركة" : "Select Company"}</option>
+            {options.companies.map((c) => (
+              <option key={c.id} value={c.id}>{c.name}</option>
+            ))}
+          </select>
         </div>
         <button
           type="button"
@@ -302,13 +306,22 @@ export default function MobilityPage() {
                 </>
               )}
               {r.status === "PendingDestinationApproval" && (
-                <button
-                  type="button"
-                  onClick={() => handleAction(r.id, "destination-decision", { company_id: r.destination_company_id, decision: "Approved" })}
-                  className="px-2.5 py-1 rounded bg-green-600 text-white text-xs"
-                >
-                  {isAr ? "موافقة الوجهة" : "Approve Destination"}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleAction(r.id, "destination-decision", { company_id: r.destination_company_id, decision: "Approved" })}
+                    className="px-2.5 py-1 rounded bg-green-600 text-white text-xs"
+                  >
+                    {isAr ? "موافقة الوجهة" : "Approve Destination"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleAction(r.id, "destination-decision", { company_id: r.destination_company_id, decision: "Rejected" })}
+                    className="px-2.5 py-1 rounded bg-red-600 text-white text-xs"
+                  >
+                    {isAr ? "رفض الوجهة" : "Reject Destination"}
+                  </button>
+                </>
               )}
               {r.status === "Approved" && (
                 <button

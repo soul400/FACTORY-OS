@@ -540,3 +540,32 @@ def test_b66_controlled_extension_and_missing_certificate_denial(isolated_client
         db.commit()
         assert ext.status == "Approved"
         assert db.get(type(mob), mob.id).end_at > orig_end
+
+
+def test_b66_options_cross_company_isolation_three_companies(isolated_clients):
+    from fastapi.testclient import TestClient
+    from apps.api.main import app
+
+    ctx = _setup_two_companies_and_employee("b66-opt3-owner")
+    with SessionLocal() as db:
+        org_c = Organization(name="Unrelated Org C")
+        db.add(org_c)
+        db.flush()
+        comp_c = VirtualCompany(name="Unrelated Co C", organization_id=org_c.id, managed=True, status="Active")
+        db.add(comp_c)
+        db.flush()
+        placement_service.create_cost_center(db, company_id=comp_c.id, code="CC-SEC-C", name="Secret CC C", allocated_budget=Decimal("500.00"))
+        db.commit()
+        comp_c_id = comp_c.id
+
+    client = TestClient(app)
+    assert client.post("/api/v1/auth/login", json={"username": ctx["mgr_username"], "password": "GovPass123!"}).status_code == 200
+    r_opt = client.get(f"/api/v1/mobility/options?company_id={ctx['comp_a_id']}")
+    assert r_opt.status_code == 200
+    data = r_opt.json()
+    assert all(c["id"] != comp_c_id for c in data["companies"])
+    assert all(u["company_id"] != comp_c_id for u in data["units"])
+    assert all(cc["company_id"] != comp_c_id for cc in data["cost_centers"])
+
+    # Forged company_id=C -> 403
+    assert client.get(f"/api/v1/mobility/options?company_id={comp_c_id}").status_code == 403

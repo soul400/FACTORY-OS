@@ -14,13 +14,14 @@
 | Authenticated HTTP RBAC & Isolation | `apps/api/routers/mobility_v1.py`, `apps/api/main.py` | `test_b66_authenticated_http_rbac_and_cross_company_isolation` | **PASS** |
 | Worker Auto-Expiration & Runtime Temporal Guard | `apps/worker/runner.py` (`run_once`), `core/agents/runtime.py` (`_check_policy`) | `test_b66_worker_run_once_auto_expires_secondment_and_denies_runtime` | **PASS** |
 | Runtime Active, Future & Expired Secondment Denial | `core/agents/runtime.py` (`_check_policy`) | `test_b66_runtime_active_future_and_expired_secondment_denial` | **PASS** |
+| Cross-Company `/options` Isolation (3 Companies) | `apps/api/routers/mobility_v1.py` (`mobility_options`) | `test_b66_options_cross_company_isolation_three_companies` | **PASS** |
 | Controlled Extension & Missing Certificate Denial | `core/mobility/service.py` (`request_extension`, `decide_extension_source`, `decide_extension_destination`, `evaluate_qualification_gaps`), `0025_b6_6_extension_gov` | `test_b66_controlled_extension_and_missing_certificate_denial` | **PASS** |
 | Qualification & Certificate Check | `core/mobility/service.py` (`evaluate_qualification_gaps`) | Covered in all B6.6 request flows | **PASS** |
 | Interactive Bilingual UI (AR/EN) | `apps/web/src/app/mobility/page.tsx`, `apps/api/routers/mobility_v1.py` (`/options`) | `npx tsc --noEmit` & `npm run build` | **PASS** |
 
 ## 2. Verification Results
-- **Focused B6.6 Suite (`pytest tests/integration/test_mobility_b66.py -q`):** **7 passed, 0 failed, 0 skipped**.
-- **Full Unified Pytest Suite (`pytest -q`):** **214 passed, 0 failed, 0 skipped, 30 warnings** in `770.07s (0:12:50)`.
+- **Focused B6.6 Suite (`pytest tests/integration/test_mobility_b66.py -q`):** **8 passed, 0 failed, 0 skipped**.
+- **Full Unified Pytest Suite (`pytest -q`):** **215 passed, 0 failed, 0 skipped, 30 warnings** in `928.48s (0:15:28)`.
 - **Frontend (`apps/web`):** `npx tsc --noEmit` and `npm run build` **PASS** (20 static routes including `/mobility`).
 - **Production Blocker:** Package A independent Windows-profile recovery (`docs/PACKAGE_A_RECOVERY_VALIDATION.md`) remains **OPEN**.
 

@@ -254,24 +254,42 @@ def mobility_options(company_id: str, request: Request, db: Session = Depends(ge
     if not actor_id:
         raise HTTPException(status_code=401, detail="Authentication required")
     require_company_role(db, actor_id, company_id, {"owner", "manager", "operator"})
-    from sqlalchemy import text
-    companies = db.execute(text("SELECT id, name FROM virtual_companies WHERE status = 'Active' ORDER BY name")).mappings().all()
+    clean_id = actor_id.removeprefix("user:")
+    user = db.query(User).filter((User.id == clean_id) | (User.username == clean_id)).first()
+    uid = user.id if user else clean_id
+    auth_cids = [m.company_id for m in db.query(CompanyMembership).filter_by(user_id=uid).all()]
+    if not auth_cids:
+        auth_cids = [company_id]
+
+    from sqlalchemy import bindparam, text
+    companies = db.execute(
+        text("SELECT id, name FROM virtual_companies WHERE status = 'Active' AND id IN :cids ORDER BY name").bindparams(
+            bindparam("cids", expanding=True)
+        ),
+        {"cids": auth_cids},
+    ).mappings().all()
     employees = db.execute(
         text(
-            "SELECT e.id, e.name, r.id AS revision_id, ca.id AS assignment_id, ca.role "
-            "FROM employees e "
-            "JOIN employee_revisions r ON r.employee_id = e.id AND r.state = 'TechnicallyValidated' "
+            "SELECT r.employee_id AS id, a.name, r.id AS revision_id, ca.id AS assignment_id, ca.role "
+            "FROM employee_revisions r "
+            "JOIN agents a ON a.id = r.agent_id "
             "JOIN company_assignments ca ON ca.agent_id = r.agent_id AND ca.version_id = r.agent_version_id AND ca.company_id = :cid AND ca.ended_at IS NULL "
-            "ORDER BY e.name"
+            "WHERE r.state = 'TechnicallyValidated' "
+            "ORDER BY a.name"
         ),
         {"cid": company_id},
     ).mappings().all()
-    units = db.execute(text("SELECT id, company_id, name FROM company_units ORDER BY name")).mappings().all()
-    cost_centers = db.execute(text("SELECT id, company_id, name, code FROM company_cost_centers ORDER BY name")).mappings().all()
+    units = []
+    cost_centers = db.execute(
+        text("SELECT id, company_id, name, code FROM company_cost_centers WHERE company_id IN :cids ORDER BY name").bindparams(
+            bindparam("cids", expanding=True)
+        ),
+        {"cids": auth_cids},
+    ).mappings().all()
     return {
         "companies": [dict(c) for c in companies],
         "employees": [dict(e) for e in employees],
-        "units": [dict(u) for u in units],
+        "units": units,
         "cost_centers": [dict(cc) for cc in cost_centers],
         "roles": ["Sports Analyst", "Guest Editor", "Marketing Lead", "Research Specialist", "Content Producer"],
     }

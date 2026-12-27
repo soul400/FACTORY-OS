@@ -678,6 +678,18 @@ def request_extension(
     if req.end_at and new_end_at <= req.end_at:
         raise ValueError("new_end_at must be after current end_at")
 
+    _lock_employee(db, req.employee_id)
+    dup_ext = (
+        db.query(EmployeeMobilityExtension)
+        .filter(
+            EmployeeMobilityExtension.mobility_request_id == req.id,
+            EmployeeMobilityExtension.status.in_(["PendingSourceApproval", "PendingDestinationApproval"]),
+        )
+        .first()
+    )
+    if dup_ext:
+        raise ValueError("A pending extension request already exists")
+
     ext = EmployeeMobilityExtension(
         mobility_request_id=req.id,
         requested_by=requested_by,
@@ -771,6 +783,25 @@ def decide_extension_destination(
         )
         if not qual["eligible"]:
             raise ValueError(f"Extension qualification gaps: {','.join(qual['gaps'])}")
+        _lock_employee(db, req.employee_id)
+        if req.destination_agreement_id and req.end_at:
+            dest_ag = db.get(PlacementAgreement, req.destination_agreement_id)
+            src_ag = db.get(PlacementAgreement, req.source_agreement_id) if req.source_agreement_id else None
+            excluded_pr_ids = [x.placement_request_id for x in (dest_ag, src_ag) if x is not None]
+            if dest_ag:
+                overlap = (
+                    db.query(EmployeeCapacityWindow)
+                    .filter(
+                        EmployeeCapacityWindow.candidate_employee_id == req.employee_id,
+                        EmployeeCapacityWindow.status == "Reserved",
+                        ~EmployeeCapacityWindow.placement_request_id.in_(excluded_pr_ids),
+                        EmployeeCapacityWindow.start_at < ext.new_end_at,
+                        EmployeeCapacityWindow.end_at > req.end_at,
+                    )
+                    .first()
+                )
+                if overlap:
+                    raise ValueError("Overlapping capacity reservation prevents extension")
         ext.status = "Approved"
         extend_secondment(
             db,
