@@ -535,7 +535,7 @@ def test_0012_upgrade_preserves_b3_records_and_refuses_populated_downgrade():
 
     before = snapshot()
     command.upgrade(cfg, "head")
-    assert snapshot() == before
+    assert snapshot() == (before | {"mobility_bindings": []})
     framework = post(
         A + "/definitions",
         dict(

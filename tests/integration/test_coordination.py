@@ -225,7 +225,7 @@ def test_upgrade_and_rollback():
 
     before = snapshot()
     command.upgrade(cfg, "head")
-    assert snapshot() == before
+    assert snapshot() == (before | {"mobility_bindings": []})
     assert client.post(root + u + "/drafts", json=payload()).status_code == 201
     with pytest.raises(RuntimeError, match="Refusing downgrade"):
         command.downgrade(cfg, "0012_workforce_academy")

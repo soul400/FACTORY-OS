@@ -252,7 +252,7 @@ def test_0016_rollback_and_history():
     with engine.connect() as db:
         assert db.scalar(text("select to_regclass('talent_requests')")) is None
     command.upgrade(cfg, "head")
-    assert before == snapshot()
+    assert (before | {"mobility_bindings": []}) == snapshot()
 
 
 def test_sparse_directory_last_valid_window():

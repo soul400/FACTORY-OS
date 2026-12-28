@@ -229,7 +229,7 @@ def test_governance_migration_preserves_history_and_atomic_rollback():
         assert db.scalar(text("select to_regclass('governance_revisions')")) is None
     assert before == snapshot()
     command.upgrade(cfg, "head")
-    assert before == snapshot()
+    assert (before | {"mobility_bindings": []}) == snapshot()
     reg.draft(framework())
     with pytest.raises(RuntimeError, match="Refusing downgrade"):
         command.downgrade(cfg, "0013_coordination")
