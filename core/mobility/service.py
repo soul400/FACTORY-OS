@@ -69,6 +69,8 @@ POSITION = """
     JOIN virtual_companies c ON c.organization_id=p.organization_id
     JOIN departments d ON d.organization_id=c.organization_id AND d.id=p.department_id
     LEFT JOIN teams t ON t.id=p.team_id AND t.organization_id=c.organization_id AND t.department_id=d.id
+"""
+POSITION_SCOPE = """
     WHERE c.status='Active' AND (p.team_id IS NULL OR t.id IS NOT NULL)
 """
 
@@ -84,8 +86,8 @@ def bind_position(db, *, actor, company, department, position, unit, requirement
     member = db.query(CompanyMembership).filter_by(company_id=company, user_id=actor).first()
     if not member or member.role not in {"owner", "manager"}:
         raise PermissionError("Destination manager required")
-    if not db.execute(text("SELECT p.id " + POSITION +
-            " AND c.id=:company AND d.id=:department AND p.id=:position FOR SHARE OF p,c,d"),
+    if not db.execute(text("SELECT p.id " + POSITION + POSITION_SCOPE +
+            " AND c.id=:company AND d.id=:department AND p.id=:position FOR UPDATE OF p"),
             dict(company=company, department=department, position=position)).first():
         raise ValueError("Invalid destination position")
     spec = recruitment.freeze(db, unit, requirements, recruitment.Catalog(db, unit))
@@ -99,12 +101,15 @@ def bind_position(db, *, actor, company, department, position, unit, requirement
 
 
 BINDINGS = """SELECT b.id, b.company_id, b.department_id, p.title, d.name,
-    b.spec, bp.unit_id, bp.company_id AS factory """ + POSITION.replace(
-        "WHERE c.status", """JOIN mobility_bindings b ON b.position_id=p.id
+    b.spec, bp.unit_id, bp.company_id AS factory """ + POSITION + """
+        JOIN mobility_bindings b ON b.position_id=p.id
         AND b.company_id=c.id AND b.department_id=d.id
         JOIN blueprint_revisions bp ON bp.id=b.blueprint_id
         JOIN virtual_companies f ON f.id=bp.company_id AND f.scope_kind='INTERNAL_FACTORY'
-        WHERE c.status""") + """
+        AND bp.state='Approved'
+        AND NOT EXISTS (SELECT FROM blueprint_revisions newer_bp WHERE newer_bp.blueprint_id=bp.blueprint_id
+            AND newer_bp.state='Approved' AND newer_bp.version>bp.version)
+""" + POSITION_SCOPE + """
     AND NOT EXISTS (SELECT FROM mobility_bindings newer WHERE newer.position_id=b.position_id
         AND newer.company_id=c.id AND newer.created_at>b.created_at)
 """
@@ -119,7 +124,7 @@ def evaluate_qualification_gaps(db, *, employee_id, revision_id, destination_com
 
     gaps = []
     binding = db.execute(text(BINDINGS + """
-        AND b.id=:binding AND c.id=:company AND d.id=:department"""),
+        AND b.id=:binding AND c.id=:company AND d.id=:department FOR SHARE OF p, c, d, bp"""),
         dict(binding=binding_id, company=destination_company_id, department=destination_unit_id)).first()
     rev = db.get(EmployeeRevision, revision_id, populate_existing=True)
     if not rev or rev.employee_id != employee_id:
@@ -467,7 +472,8 @@ def execute_mobility(db: Session, *, mobility_request_id: str, actor_id: str) ->
             id=req.source_agreement_id, assignment_id=source.id, company_id=req.source_company_id,
             status="Active").with_for_update().first():
         raise ValueError("Active source placement required")
-    end = req.end_at or datetime.max.replace(tzinfo=timezone.utc)
+    # Leave room for local time zone conversion on PostgreSQL reads.
+    end = req.end_at or datetime(9999, 12, 30, tzinfo=timezone.utc)
     source_agreement = db.get(PlacementAgreement, req.source_agreement_id)
     if db.query(EmployeeCapacityWindow).filter(
         EmployeeCapacityWindow.candidate_employee_id == req.employee_id,

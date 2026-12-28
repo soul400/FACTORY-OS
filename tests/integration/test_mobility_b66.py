@@ -589,6 +589,9 @@ def test_b66_options_cross_company_isolation_three_companies(isolated_clients):
     data = r_opt.json()
     assert all(c["id"] != comp_c_id for c in data["companies"])
     assert all(u["company_id"] != comp_c_id for u in data["units"])
+    assert [b["id"] for b in data["bindings"]] == [ctx["binding"]]
+    assert "spec" not in data["bindings"][0]
+    assert ctx["cert"] not in r_opt.text
     assert all(cc["company_id"] != comp_c_id for cc in data["cost_centers"])
 
     # Forged company_id=C -> 403
@@ -745,6 +748,9 @@ def test_expiry_blocks_extension_but_allows_return(isolated_clients, monkeypatch
         db.commit()
         assert db.get(AcademyCertificate, ctx["cert"]).valid_until == until
         monkeypatch.setattr(academy, "utcnow", lambda: until + timedelta(seconds=1))
+        with pytest.raises(ValueError, match="Mobility authorization"):
+            lifecycle.activate_placement(db, placement_agreement_id=req.destination_agreement_id,
+                company_id=ctx["comp_b_id"], requested_by="runtime", approved_by="reviewer")
         with pytest.raises(ValueError, match="Expired"):
             mobility_service.decide_extension_destination(db, extension_id=ext.id, company_id=ctx["comp_b_id"],
                                                           reviewer_id="destination", decision="Approved")
@@ -788,3 +794,28 @@ def test_unrelated_program_and_insufficient_level(isolated_clients):
                                   excluded=[], criteria=criteria))
             with pytest.raises(ValueError, match=gap):
                 mobility_service.request_mobility(db, **(mobility_data(ctx) | dict(binding_id=binding)))
+
+def test_binding_migration_preservation_and_refusal(isolated_clients):
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy.exc import DBAPIError
+    config = Config("alembic.ini")
+    command.downgrade(config, "0025_b6_6_extension_gov")
+    with SessionLocal() as db:
+        org = Organization(name="Preserved organization")
+        db.add(org)
+        db.flush()
+        identity = org.id
+        db.commit()
+    command.upgrade(config, "head")
+    with SessionLocal() as db:
+        assert db.get(Organization, identity).name == "Preserved organization"
+    ctx = _setup_two_companies_and_employee("mob-migration")
+    with pytest.raises(DBAPIError, match="Cannot discard audited"):
+        command.downgrade(config, "0025_b6_6_extension_gov")
+    with SessionLocal() as db:
+        assert db.scalar(text("select version_num from alembic_version")) == "0026_position_requirements"
+        assert db.scalar(text("select position_id from mobility_bindings where id=:id"),
+                         {"id": ctx["binding"]}) == ctx["position"]
+        with pytest.raises(DBAPIError, match="Immutable mobility binding"):
+            db.execute(text("update mobility_bindings set spec='{}'"))
