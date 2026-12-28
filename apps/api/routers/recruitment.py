@@ -180,6 +180,7 @@ def head(db, unit, company, identity):
     r = get(db, HEAD + " and r.id=:id", unit=unit, company=company, id=str(identity))
     if not r:
         raise HTTPException(404)
+    require(db.scalar(text("select solo_current(:id,'recruitment')"),dict(id=r.id)))
     return r
 
 
@@ -223,7 +224,8 @@ def record(db, actor, unit, identity, body, seq, state, shortlist, run=None):
     factory.audit(
         db, "recruitment." + kind, actor, unit, dict(revision=identity, seq=seq)
     )
-    db.commit()
+    if not db.info.get('workforce_atomic'):
+        db.commit()
     return dict(id=identity, seq=seq, state=state)
 
 
@@ -270,7 +272,7 @@ def create(unit: str, p: Opening, request: Request, db=Depends(get_db)):
 
 
 def assess(db, r, row, catalog):
-    require(row.state == "Published")
+    require(row.state == "Published" and db.scalar(text("select solo_current(:id,'talent')"),dict(id=row.id)))
     items = talent.evidence(
         db,
         r.unit_id,
@@ -389,7 +391,10 @@ def action(unit: str, identity: UUID, p: Action, request: Request, db=Depends(ge
     r = head(db, unit, company, identity)
     require(r.state in states and p.seq == r.seq and r.expires > utcnow())
     if (r.author == actor) != (cap not in ("review", "recommend")):
-        raise HTTPException(403)
+        if r.author != actor or not request.headers.get("X-Owner-Mandate"):
+            raise HTTPException(403)
+        from core.workforce.mandates import authorize as solo
+        solo(db,actor,unit,"recruitment",identity,p.reason,request.headers["X-Owner-Mandate"])
     require((p.kind in ("Add", "Remove")) == (p.profile is not None))
     catalog = Catalog(db, unit)
     selected = list(r.shortlist)

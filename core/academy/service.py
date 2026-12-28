@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from sqlalchemy import select, func, text
 from core.academy.models import *
 from core.workforce import service as wf
+from core.workforce.mandates import exception_review
 from core.workforce.models import (
     EmployeeRevision,
     ManufacturedEmployee,
@@ -67,6 +68,7 @@ def definition_live(db, value):
         and wf.digest(value.snapshot) == value.digest,
         "Approved exact Academy revision required",
     )
+    require(db.scalar(text("select solo_current(:id,'academy')"),{"id":value.id}),"Owner review expired")
     bp = db.get(BlueprintRevision, value.blueprint_revision_id)
     wf.check_blueprint(db, bp)
     require(
@@ -202,7 +204,7 @@ def review(db, actor, value, payload):
     require(payload.decision in allowed.get(value.state, []), "Review state conflict")
     if payload.decision != "PendingReview":
         require(
-            actor != value.created_by, "Independent reviewer required, including owner"
+            actor != value.created_by or exception_review(db, actor, value, "academy", payload.reason), "Independent reviewer required, including owner"
         )
         value.reviewed_by = actor
         value.reviewed_at = utcnow()
@@ -360,7 +362,7 @@ def start(db, actor, enrollment, payload):
             training_complete(db, enrollment), "Complete training evidence required"
         )
         require(
-            actor != enrollment.created_by, "Trainer cannot administer final assessment"
+            actor != enrollment.created_by or exception_review(db, actor, enrollment, "assessment", payload.reason), "Trainer cannot administer final assessment"
         )
     program = db.get(AcademyRevision, enrollment.program_id).snapshot
     count = (
@@ -578,7 +580,7 @@ def rate(db, actor, evidence, payload):
     enrollment = db.get(AcademyEnrollment, activity.enrollment_id)
     if payload.source == "Human":
         authors = conflicts(db, enrollment)
-        require(actor not in authors, "Independent human evaluator required")
+        require(actor not in authors or exception_review(db, actor, evidence, "assessment", payload.reason), "Independent human evaluator required")
     value = AcademyRating(
         company_id=evidence.company_id,
         unit_id=evidence.unit_id,
@@ -746,7 +748,7 @@ def eligible(db, enrollment):
 def certify(db, actor, enrollment, payload):
     authorize(db, actor, "academy.certify", enrollment.unit_id)
     require(
-        actor not in conflicts(db, enrollment),
+        actor not in conflicts(db, enrollment) or exception_review(db, actor, enrollment, "certification", payload.reason),
         "Independent certification reviewer required",
     )
     manifest = eligible(db, enrollment)
@@ -761,6 +763,7 @@ def certify(db, actor, enrollment, payload):
         "Future timezone-aware validity required",
     )
     certificate = AcademyCertificate(
+        owner_mandate=db.info.get("owner_mandate"),
         company_id=enrollment.company_id,
         unit_id=enrollment.unit_id,
         created_by=actor,
@@ -776,6 +779,8 @@ def certify(db, actor, enrollment, payload):
 
 
 def certificate_state(db, certificate):
+    if certificate.owner_mandate and not db.scalar(text("select mandate_live(cast(:m as uuid),'certification')"), {"m":certificate.owner_mandate}):
+        return "Suspended"
     event = (
         db.query(AcademyCertificateEvent)
         .filter_by(certificate_id=certificate.id)
@@ -812,6 +817,9 @@ def certificate_states_batch(db, pairs):
     subject_cache = {}
     states = {}
     for cert, enrollment in pairs:
+        if cert.owner_mandate and not db.scalar(text("select mandate_live(cast(:m as uuid),'certification')"), {"m":cert.owner_mandate}):
+            states[cert.id] = "Suspended"
+            continue
         if cert.id in latest_events:
             states[cert.id] = latest_events[cert.id]
             continue

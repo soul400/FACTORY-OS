@@ -136,6 +136,7 @@ def request_placement(
     end_at: datetime,
     reserved_amount: Decimal | float | int | str,
     max_concurrent_assignments: int = 1,
+    initial_factory_id: str | None = None,
 ) -> PlacementRequest:
     if end_at <= start_at:
         raise ValueError("end_at must be after start_at")
@@ -146,14 +147,15 @@ def request_placement(
         raise ValueError("reserved_amount must be non-negative")
 
     # Verify actual B6.2 recruitment decision from DB (never trust client-supplied status)
-    verify_recruitment(
-        db,
-        recruitment_request_id,
-        unit_id,
-        company_id=company_id,
-        candidate_employee_id=candidate_employee_id,
-        candidate_revision_id=candidate_revision_id,
-    )
+    if initial_factory_id is None:
+        if db.scalar(text("""select exists(select from workforce_records where kind='SoloOwnerGovernance' and body->>'subject'=:id and body->>'scope'='recruitment')"""),dict(id=recruitment_request_id)):
+            raise PermissionError("Solo recommendation requires initial placement")
+        verify_recruitment(db,recruitment_request_id,unit_id,company_id=company_id,
+            candidate_employee_id=candidate_employee_id,candidate_revision_id=candidate_revision_id)
+    elif recruitment_request_id or not db.scalar(text("""select exists(select from initial_factory_placements i
+        join owner_mandates m on m.id=i.mandate where i.id=:i and i.actor=:a and solo_ok(i.actor,m.unit_id,'placement')
+        and i.mandate::text=current_setting('factory.mandate',true))"""),dict(i=initial_factory_id,a=requested_by)):
+        raise PermissionError("Initial placement decision required")
 
     # Transaction-scoped employee advisory lock to prevent concurrent capacity races
     db.execute(
@@ -195,6 +197,7 @@ def request_placement(
         company_id=company_id,
         unit_id=unit_id,
         recruitment_request_id=recruitment_request_id,
+        initial_factory_id=initial_factory_id,
         candidate_employee_id=candidate_employee_id,
         candidate_revision_id=candidate_revision_id,
         cost_center_id=cost_center_id,
@@ -300,7 +303,12 @@ def authorize_placement(
         raise ValueError("PlacementRequest not found")
     if req.status != "PendingApproval":
         raise ValueError("PlacementRequest is not PendingApproval")
-    if req.requested_by == reviewer_id:
+    if req.initial_factory_id:
+        if reviewer_id!=req.requested_by or not db.scalar(text("""select exists(select from initial_factory_placements i
+            join owner_mandates m on m.id=i.mandate where i.id=:i and i.actor=:a and solo_ok(i.actor,m.unit_id,'placement')
+            and i.mandate::text=current_setting('factory.mandate',true))"""),dict(i=req.initial_factory_id,a=reviewer_id)):
+            raise PermissionError("Initial decision mismatch")
+    elif req.requested_by == reviewer_id:
         raise PermissionError("Independent human approval required: requester cannot self-approve")
 
     auth = PlacementAuthorization(

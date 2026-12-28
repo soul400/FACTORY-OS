@@ -79,6 +79,10 @@ def main() -> None:
         try:
             processed = run_once(worker_id)
             if not processed:
+                from core.workforce.builder import tick
+                with SessionLocal() as queue_db:
+                    processed = tick(queue_db)
+            if not processed:
                 time.sleep(settings.worker_poll_interval_seconds)
         except Exception as exc:
             logger.exception("Worker loop error: %s", exc)

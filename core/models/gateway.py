@@ -69,13 +69,13 @@ class OllamaAdapter:
             elapsed = int((time.perf_counter() - start) * 1000)
             return False, elapsed, [], str(exc)
 
-    def chat(self, *, model: str, messages: list[dict[str, str]], timeout_seconds: int = 120, max_output_tokens: int | None = None) -> ModelResponse:
+    def chat(self, *, model: str, messages: list[dict[str, str]], timeout_seconds: int = 120, max_output_tokens: int | None = None, schema: dict | None = None) -> ModelResponse:
         start = time.perf_counter()
         try:
             with httpx.Client(timeout=float(timeout_seconds)) as client:
                 resp = client.post(
                     f"{self.base_url}/api/chat",
-                    json={"model": model, "messages": messages, "stream": False,
+                    json={"model": model, "messages": messages, "stream": False, **({"format": schema} if schema else {}),
                           **({"options": {"num_predict": max_output_tokens}} if max_output_tokens else {})},
                 )
                 resp.raise_for_status()
@@ -125,13 +125,14 @@ class ModelGateway:
         user_prompt: str,
         timeout_seconds: int = 120,
         max_output_tokens: int | None = None,
+        schema: dict | None = None,
     ) -> ModelResponse:
         if provider == "ollama":
             messages = []
             if system_prompt:
                 messages.append({"role": "system", "content": system_prompt})
             messages.append({"role": "user", "content": user_prompt})
-            return self.ollama.chat(model=model, messages=messages, timeout_seconds=timeout_seconds, max_output_tokens=max_output_tokens)
+            return self.ollama.chat(model=model, messages=messages, timeout_seconds=timeout_seconds, max_output_tokens=max_output_tokens, **({'schema':schema} if schema else {}))
 
         if provider == "openai_compat":
             if not self.openai_compat_enabled:

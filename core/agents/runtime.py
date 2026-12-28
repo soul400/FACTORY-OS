@@ -127,6 +127,9 @@ def _check_policy(db, task):
         if is_mfg and (not ca or not ca.technical_validation):
             if not ca or ca.ended_at is not None or not ag or ag.status != "Active" or not ag.runtime_activation_authorized:
                 raise RuntimeDenied("Operational execution requires an active, runtime-authorized PlacementAgreement", "placement_unauthorized")
+            from core.placement.initial import runtime
+            if not runtime(db, ag):
+                raise RuntimeDenied("Initial authority no longer valid", "placement_unauthorized")
             is_mfg_operational = True
         elif ag and (ag.status != "Active" or not ag.runtime_activation_authorized):
             raise RuntimeDenied("PlacementAgreement is not runtime-authorized", "placement_inactive")

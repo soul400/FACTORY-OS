@@ -43,7 +43,7 @@ def activate_placement(
     approved_by: str,
     reason: str = "",
 ) -> PlacementAgreement:
-    if requested_by == approved_by:
+    if requested_by == approved_by and db.info.pop("initial_activation",None)!=placement_agreement_id:
         raise PermissionError("Independent human approval required for runtime activation")
     ag = (
         db.query(PlacementAgreement)
@@ -60,7 +60,8 @@ def activate_placement(
         raise ValueError("PlacementAgreement is already runtime-activated")
 
     from core.mobility.service import placement_eligible
-    if not placement_eligible(db, ag):
+    from core.placement.initial import runtime
+    if not runtime(db,ag) or not placement_eligible(db, ag):
         raise ValueError("Mobility authorization is not current")
 
     act = EmployeeLifecycleActivation(
@@ -153,7 +154,8 @@ def reactivate_placement(
         raise ValueError("Only Suspended PlacementAgreement can be reactivated")
 
     from core.mobility.service import placement_eligible
-    if not placement_eligible(db, ag):
+    from core.placement.initial import runtime
+    if not runtime(db,ag) or not placement_eligible(db, ag):
         raise ValueError("Mobility authorization is not current")
 
     act = EmployeeLifecycleActivation(
@@ -252,4 +254,5 @@ def check_runtime_authorized(db: Session, *, company_id: str, assignment_id: str
     if not ag:
         return False
     from core.mobility.service import placement_eligible
-    return ag.status == "Active" and ag.runtime_activation_authorized is True and placement_eligible(db, ag)
+    from core.placement.initial import runtime
+    return ag.status == "Active" and ag.runtime_activation_authorized is True and placement_eligible(db, ag) and runtime(db,ag)

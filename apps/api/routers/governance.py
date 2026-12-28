@@ -72,7 +72,8 @@ def save(db, user, r, state):
         {"revision": r.id, "kind": r.kind, "digest": r.digest},
     )
     try:
-        db.commit()
+        if not db.info.get("workforce_atomic"):
+            db.commit()
     except IntegrityError:
         db.rollback()
         raise HTTPException(409, "Governance conflict")
@@ -176,7 +177,11 @@ def decide(
         )
         return dict(id=old.id, state=old.state)
     if p.state not in choices(catalog, r, user, submit, not submit):
-        raise f.ScopeDenied("Independent decision required")
+        if not (r.created_by == user and catalog.state(r) == "PendingReview"
+                and p.state in ("Approved","Rejected") and request.headers.get("X-Owner-Mandate")):
+            raise f.ScopeDenied("Independent decision required")
+        from core.workforce.mandates import authorize
+        authorize(db,user,unit,"registry",identity,p.reason,request.headers["X-Owner-Mandate"])
     if submit or p.state == "Approved":
         conflict(any(x.previous == identity for x in catalog.rows.values()))
         g.validate(db, user, unit, r.body, catalog)
