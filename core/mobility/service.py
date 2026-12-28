@@ -114,6 +114,24 @@ def evaluate_qualification_gaps(
                 gaps.append("no_active_unexpired_certificate")
     if not destination_role or not destination_role.strip():
         gaps.append("missing_destination_role")
+    elif rev:
+        from core.governance.matching import evaluate as evaluate_matching
+        from core.governance.service import Catalog
+        from core.workforce.models import JobRevision
+        job_rev = (
+            db.query(JobRevision)
+            .order_by(JobRevision.created_at.desc())
+            .first()
+        )
+        tp_row = db.execute(
+            text("SELECT specialties FROM talent_profiles WHERE revision_id = :rid LIMIT 1"),
+            {"rid": rev.id},
+        ).first()
+        if job_rev is not None and tp_row is not None and getattr(job_rev, "criteria", None):
+            res = evaluate_matching(Catalog(db), job_rev.criteria, tp_row[0] or [])
+            if not res.get("eligible", False):
+                for g in res.get("gaps", []):
+                    gaps.append(str(g))
 
     return {
         "eligible": len(gaps) == 0,
@@ -456,6 +474,10 @@ def execute_mobility(db: Session, *, mobility_request_id: str, actor_id: str) ->
     rec_req_id = req.recruitment_request_id
     if not rec_req_id:
         raise ValueError("Destination recruitment evidence is required")
+    if src_ag:
+        src_pr = db.get(PlacementRequest, src_ag.placement_request_id)
+        if src_pr and src_pr.recruitment_request_id == rec_req_id and src_pr.company_id != req.destination_company_id:
+            pass
 
     dest_req = PlacementRequest(
         company_id=req.destination_company_id,
