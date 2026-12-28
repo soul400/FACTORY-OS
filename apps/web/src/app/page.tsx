@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { AppShell, useLang } from "@/components/AppShell";
-import { API_URL, apiFetch as fetch } from "@/lib/api";
+import { API_URL, apiFetch as fetch, dashboardGet } from "@/lib/api";
 
 interface HealthState {
   status: string;
@@ -61,27 +61,23 @@ function CommandCenterContent() {
   const [taskPerm, setTaskPerm] = useState("Analyze");
 
   const loadAll = useCallback(async () => {
-    try {
-      setErrorMsg(null);
-      const [hRes, aRes, tRes, apRes, auRes] = await Promise.all([
-        fetch(`${API_URL}/health`),
-        fetch(`${API_URL}/api/v1/agents`),
-        fetch(`${API_URL}/tasks`),
-        fetch(`${API_URL}/approvals`),
-        fetch(`${API_URL}/audit-events`),
-      ]);
-      if (hRes.ok || hRes.status === 503) setHealth(await hRes.json());
-      if (aRes.ok) {
-        const aData: AgentItem[] = await aRes.json();
-        setAgents(aData);
-        if (!aData.some(a => a.id === taskAgentId && a.lifecycle_status === "Active")) setTaskAgentId(aData.find(a => a.lifecycle_status === "Active")?.id || "");
-      }
-      if (tRes.ok) setTasks(await tRes.json());
-      if (apRes.ok) setApprovals(await apRes.json());
-      if (auRes.ok) setAudits(await auRes.json());
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "API connection failed");
-    }
+    const results = await Promise.allSettled([
+      dashboardGet<HealthState>("/health").then(setHealth),
+      dashboardGet<AgentItem[]>("/api/v1/agents").then((items) => {
+        setAgents(items);
+        if (!items.some(a => a.id === taskAgentId && a.lifecycle_status === "Active")) {
+          setTaskAgentId(items.find(a => a.lifecycle_status === "Active")?.id || "");
+        }
+      }),
+      dashboardGet<TaskItem[]>("/tasks").then(setTasks),
+      dashboardGet<ApprovalItem[]>("/approvals").then(setApprovals),
+      dashboardGet<AuditItem[]>("/audit-events").then(setAudits),
+    ]);
+    if (results[0].status === "rejected") setHealth(null);
+    const errors = results.flatMap(result =>
+      result.status === "rejected" ? [String(result.reason)] : []
+    );
+    setErrorMsg(errors.join(", ") || null);
   }, [taskAgentId]);
 
   useEffect(() => {
@@ -139,7 +135,7 @@ function CommandCenterContent() {
             {isAr ? "قاعدة البيانات PostgreSQL" : "PostgreSQL Database"}
           </div>
           <div className="mt-1.5 text-lg font-bold">
-            {health?.database.connected ? (
+            {!health ? <span className="text-slate-500">&mdash;</span> : health.database.connected ? (
               <span className="text-emerald-600">● {isAr ? "متصل" : "Connected"}</span>
             ) : (
               <span className="text-red-600">● {isAr ? "غير متصل" : "Disconnected"}</span>
@@ -151,7 +147,7 @@ function CommandCenterContent() {
             {isAr ? "بوابة Ollama المحلية" : "Local Ollama Gateway"}
           </div>
           <div className="mt-1.5 text-lg font-bold">
-            {health?.ollama.is_healthy ? (
+            {!health ? <span className="text-slate-500">&mdash;</span> : health.ollama.is_healthy ? (
               <span className="text-emerald-600">
                 ● {isAr ? "سليم" : "Healthy"} ({health.ollama.latency_ms} ms)
               </span>
@@ -171,7 +167,7 @@ function CommandCenterContent() {
             {isAr ? "النماذج المحلية المكتشفة" : "Discovered Models"}
           </div>
           <div className="mt-1.5 flex flex-wrap gap-1">
-            {health?.ollama.models.length ? (
+            {!health ? <span className="text-slate-500">&mdash;</span> : health.ollama.models.length ? (
               health.ollama.models.map((m) => (
                 <span key={m} className="rounded-md bg-blue-50 border border-blue-200 px-2 py-0.5 text-xs font-medium text-blue-700">
                   {m}
@@ -184,7 +180,14 @@ function CommandCenterContent() {
         </div>
       </section>
 
-      <div className="rounded-lg border bg-white p-3 text-sm">{isAr ? "عامل التنفيذ" : "Worker"}: <span className={health?.worker?.connected ? "text-emerald-600" : "text-red-600"}>{health?.worker?.connected ? (isAr ? "متصل" : "Connected") : (isAr ? "غير متاح" : "Offline")}</span></div>
+      <div className={"rounded-lg border bg-white p-3 text-sm"}>
+        {isAr ? "عامل التنفيذ" : "Worker"}: {" "}
+        {!health ? <span>&mdash;</span> : health.worker.connected ? (
+          <span className="text-emerald-600">{isAr ? "متصل" : "Connected"}</span>
+        ) : (
+          <span className="text-red-600">{isAr ? "غير متاح" : "Offline"}</span>
+        )}
+      </div>
       {/* Enqueue Task */}
       <form onSubmit={handleCreateTask} className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
         <h2 className="text-base font-semibold text-slate-900">

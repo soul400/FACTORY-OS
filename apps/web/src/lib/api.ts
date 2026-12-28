@@ -7,3 +7,12 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
   }
   return response;
 }
+
+export async function dashboardGet<T>(path: string): Promise<T> {
+  const response = await apiFetch(API_URL + path, { cache: "no-store" });
+  // FastAPI returns component details even when readiness is degraded.
+  if (!response.ok && !(path === "/health" && response.status === 503)) {
+    throw new Error(`${path} (HTTP ${response.status})`);
+  }
+  return response.json();
+}
