@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 import subprocess
 import threading
 import time
+import pytest
 import uvicorn
 from playwright.sync_api import sync_playwright
 from apps.api.main import app
@@ -12,7 +13,8 @@ from infrastructure.database.session import SessionLocal
 from test_mobility_b66 import _setup_two_companies_and_employee, isolated_clients
 
 
-def test_authenticated_secondment(isolated_clients):
+@pytest.mark.parametrize("permanent", [False, True])
+def test_authenticated_mobility(isolated_clients, permanent):
     ctx = _setup_two_companies_and_employee("browser-b66")
     with SessionLocal() as db:
         for name, company in [("source-review", ctx["comp_a_id"]), ("dest-review", ctx["comp_b_id"])]:
@@ -60,14 +62,16 @@ def test_authenticated_secondment(isolated_clients):
                 page.get_by_role("button", name=label, exact=True).click()
 
             a, b = ctx["comp_a_id"], ctx["comp_b_id"]
-            creator = open_view(ctx["mgr_username"], a)
-            for index, value in enumerate(["TemporarySecondment", ctx["emp_id"], b, ctx["unit_b_id"],
+            creator = open_view(ctx["mgr_username"], a, permanent)
+            kind = "PermanentTransfer" if permanent else "TemporarySecondment"
+            for index, value in enumerate([kind, ctx["emp_id"], b, ctx["unit_b_id"],
                                            ctx["binding"], ctx["cc_b_id"]], 1):
                 creator.locator("select").nth(index).select_option(value)
-            creator.get_by_label("End Date").fill((datetime.now()+timedelta(days=1)).isoformat(timespec="minutes"))
-            click(creator, "Check qualification")
-            creator.get_by_text("Qualified for this position").wait_for()
-            click(creator, "Second Employee")
+            if not permanent:
+                creator.get_by_label("End Date").fill((datetime.now()+timedelta(days=1)).isoformat(timespec="minutes"))
+            click(creator, "تحقق من التأهيل" if permanent else "Check qualification")
+            creator.get_by_text("مؤهل للمنصب" if permanent else "Qualified for this position").wait_for()
+            click(creator, "نقل موظف" if permanent else "Second Employee")
             creator.get_by_text("PendingSourceApproval", exact=False).wait_for()
             source = open_view("source-review", a, True)
             click(source, "الموافقة على النقل")
@@ -75,6 +79,12 @@ def test_authenticated_secondment(isolated_clients):
             dest = open_view("dest-review", b)
             click(dest, "Approve Destination")
             click(dest, "Execute")
+            if permanent:
+                dest.get_by_text("(Completed)", exact=False).wait_for()
+                click(dest, "Mobility History")
+                dest.locator("h3").wait_for()
+                browser.close()
+                return
             dest.get_by_text("InProgress", exact=False).wait_for()
             creator = open_view(ctx["mgr_username"], a)
             creator.get_by_label("Proposed Extension End").fill(
