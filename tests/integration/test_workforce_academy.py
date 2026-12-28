@@ -179,6 +179,7 @@ def setup(*, bad=False, human=True, tool=False, token_budget=100000):
     )
     return dict(
         unit=unit,
+        definition=definition,
         departments=ds,
         employee=emp,
         blueprint=bp,

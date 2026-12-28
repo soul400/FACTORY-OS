@@ -1,19 +1,18 @@
 """B6.6 Controlled Employee Transfer & Secondment API."""
 
-from datetime import datetime
 from decimal import Decimal
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import AwareDatetime, BaseModel, Field
+from uuid import UUID
+from apps.api.routers.recruitment import Criterion
 from sqlalchemy.orm import Session
 
 from core.mobility import service as mobility_service
-from infrastructure.database.models import CompanyMembership, EmployeeMobilityEvent, EmployeeMobilityRequest, User
+from infrastructure.database.models import CompanyMembership, EmployeeMobilityEvent, EmployeeMobilityRequest
 
 
 def require_company_role(db: Session, actor_id: str, company_id: str, allowed_roles: set[str]) -> None:
-    clean_id = actor_id.removeprefix("user:")
-    user = db.query(User).filter((User.id == clean_id) | (User.username == clean_id)).first()
-    uid = user.id if user else clean_id
+    uid = actor_id
     m = db.query(CompanyMembership).filter_by(company_id=company_id, user_id=uid).first()
     if not m or m.role not in allowed_roles:
         raise HTTPException(status_code=403, detail="Insufficient company permissions")
@@ -30,10 +29,11 @@ class MobilityCreateBody(BaseModel):
     source_assignment_id: str
     destination_company_id: str
     destination_unit_id: str
+    binding_id: str
     destination_role: str
     destination_cost_center_id: str
-    start_at: datetime
-    end_at: datetime | None = None
+    start_at: AwareDatetime
+    end_at: AwareDatetime | None = None
     reserved_amount: Decimal = Decimal("0.00")
     recruitment_request_id: str | None = None
 
@@ -46,7 +46,7 @@ class MobilityDecisionBody(BaseModel):
 
 class MobilityExtendBody(BaseModel):
     company_id: str
-    new_end_at: datetime
+    new_end_at: AwareDatetime
 
 
 class MobilityReturnBody(BaseModel):
@@ -91,6 +91,7 @@ def create_mobility_request(body: MobilityCreateBody, request: Request, db: Sess
     if not actor_id:
         raise HTTPException(status_code=401, detail="Authentication required")
     require_company_role(db, actor_id, body.source_company_id, {"owner", "manager"})
+    require_company_role(db, actor_id, body.destination_company_id, {"owner", "manager", "operator"})
     try:
         req = mobility_service.request_mobility(
             db,
@@ -101,6 +102,7 @@ def create_mobility_request(body: MobilityCreateBody, request: Request, db: Sess
             source_assignment_id=body.source_assignment_id,
             destination_company_id=body.destination_company_id,
             destination_unit_id=body.destination_unit_id,
+            binding_id=body.binding_id,
             destination_role=body.destination_role,
             destination_cost_center_id=body.destination_cost_center_id,
             requested_by=actor_id,
@@ -236,9 +238,7 @@ def mobility_options(request: Request, company_id: str | None = None, db: Sessio
     actor_id = getattr(request.state, "operator_id", None)
     if not actor_id:
         raise HTTPException(status_code=401, detail="Authentication required")
-    clean_id = actor_id.removeprefix("user:")
-    user = db.query(User).filter((User.id == clean_id) | (User.username == clean_id)).first()
-    uid = user.id if user else clean_id
+    uid = actor_id
     auth_cids = [m.company_id for m in db.query(CompanyMembership).filter_by(user_id=uid).all()]
     if company_id:
         require_company_role(db, actor_id, company_id, {"owner", "manager", "operator"})
@@ -271,16 +271,10 @@ def mobility_options(request: Request, company_id: str | None = None, db: Sessio
         if company_id
         else []
     )
-    units = (
-        db.execute(
-            text("SELECT id, company_id, kind AS name FROM factory_units WHERE company_id IN :cids ORDER BY id").bindparams(
-                bindparam("cids", expanding=True)
-            ),
-            {"cids": auth_cids},
-        ).mappings().all()
-        if auth_cids
-        else []
-    )
+    bindings = db.execute(text(mobility_service.BINDINGS + " AND c.id IN :ids").bindparams(
+        bindparam("ids", expanding=True)), {"ids": auth_cids}).all()
+    units = {(b.company_id, b.department_id): dict(id=b.department_id, company_id=b.company_id, name=b.name)
+             for b in bindings}.values()
     cost_centers = (
         db.execute(
             text("SELECT id, company_id, name, code FROM company_cost_centers WHERE company_id IN :cids ORDER BY name").bindparams(
@@ -291,22 +285,13 @@ def mobility_options(request: Request, company_id: str | None = None, db: Sessio
         if auth_cids
         else []
     )
-    role_rows = (
-        db.execute(
-            text("SELECT DISTINCT role FROM company_assignments WHERE company_id IN :cids AND role IS NOT NULL ORDER BY role").bindparams(
-                bindparam("cids", expanding=True)
-            ),
-            {"cids": auth_cids},
-        ).scalars().all()
-        if auth_cids
-        else []
-    )
     return {
         "companies": [dict(c) for c in companies],
         "employees": [dict(e) for e in employees],
         "units": [dict(u) for u in units],
         "cost_centers": [dict(cc) for cc in cost_centers],
-        "roles": list(role_rows),
+        "bindings": [dict(id=b.id, company_id=b.company_id, department_id=b.department_id, title=b.title,
+                          job_en=b.spec["title_en"], job_ar=b.spec["title_ar"]) for b in bindings],
     }
 
 
@@ -395,3 +380,50 @@ def list_extensions(request_id: str, company_id: str, request: Request, db: Sess
         }
         for x in rows
     ]
+
+
+class PositionRequirements(BaseModel):
+    company_id: str
+    department_id: str
+    position_id: str
+    unit_id: str
+    blueprint: UUID
+    criteria: list[Criterion] = Field(default_factory=list, max_length=32)
+    programs: list[UUID] = Field(default_factory=list, max_length=12)
+    specialization: UUID | None = None
+    excluded: list[UUID] = Field(default_factory=list, max_length=12)
+
+
+@router.post("/bindings")
+def bind_position(body: PositionRequirements, request: Request, db: Session = Depends(get_db)):
+    actor = request.state.operator_id
+    require_company_role(db, actor, body.company_id, {"owner", "manager"})
+    try:
+        identity = mobility_service.bind_position(
+            db, actor=actor, company=body.company_id, department=body.department_id,
+            position=body.position_id, unit=body.unit_id,
+            requirements=body.model_dump(mode="json", include={"blueprint", "criteria", "programs",
+                                                               "specialization", "excluded"}))
+        db.commit()
+        return {"id": identity}
+    except (ValueError, PermissionError) as exc:
+        db.rollback()
+        raise HTTPException(403, "Position binding denied") from exc
+
+
+@router.post("/qualification")
+def qualification(body: MobilityCreateBody, request: Request, db: Session = Depends(get_db)):
+    from infrastructure.database.models import CompanyAssignment
+    from core.workforce.models import EmployeeRevision
+    actor = request.state.operator_id
+    require_company_role(db, actor, body.source_company_id, {"owner", "manager"})
+    require_company_role(db, actor, body.destination_company_id, {"owner", "manager", "operator"})
+    rev = db.get(EmployeeRevision, body.revision_id)
+    if not rev or rev.employee_id != body.employee_id or not db.query(CompanyAssignment).filter_by(
+        id=body.source_assignment_id, company_id=body.source_company_id, agent_id=rev.agent_id,
+        version_id=rev.agent_version_id, ended_at=None).first():
+        raise HTTPException(403, "Invalid source assignment")
+    return mobility_service.evaluate_qualification_gaps(
+        db, employee_id=body.employee_id, revision_id=body.revision_id, destination_role=body.destination_role,
+        destination_company_id=body.destination_company_id, destination_unit_id=body.destination_unit_id,
+        binding_id=body.binding_id)

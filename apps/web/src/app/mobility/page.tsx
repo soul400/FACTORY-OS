@@ -39,7 +39,7 @@ type MobilityOptions = {
   employees: { id: string; name: string; revision_id: string; assignment_id: string; role: string }[];
   units: { id: string; company_id: string; name: string }[];
   cost_centers: { id: string; company_id: string; name: string; code: string }[];
-  roles: string[];
+  bindings: {id:string; company_id:string; department_id:string; title:string; job_ar:string; job_en:string}[];
 };
 
 export default function MobilityPage() {
@@ -47,7 +47,7 @@ export default function MobilityPage() {
   const isAr = lang === "ar";
 
   const [companyId, setCompanyId] = useState("");
-  const [options, setOptions] = useState<MobilityOptions>({ companies: [], employees: [], units: [], cost_centers: [], roles: [] });
+  const [options, setOptions] = useState<MobilityOptions>({ companies: [], employees: [], units: [], cost_centers: [], bindings: [] });
   const [requests, setRequests] = useState<MobilityRequestItem[]>([]);
   const [selectedHistory, setSelectedHistory] = useState<MobilityEventItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -64,11 +64,14 @@ export default function MobilityPage() {
     destination_company_id: "",
     destination_unit_id: "",
     destination_role: "",
+    binding_id: "",
     destination_cost_center_id: "",
-    start_at: new Date().toISOString().slice(0, 16),
+    start_at: new Date(Date.now() - new Date().getTimezoneOffset()*60000).toISOString().slice(0, 16),
     end_at: "",
     reserved_amount: "0.00",
   });
+
+  useEffect(() => { setStatusMsg(null); setError(null); }, [form]);
 
   async function loadRequests(cid: string) {
     if (!cid) return;
@@ -93,9 +96,9 @@ export default function MobilityPage() {
     fetch("/api/v1/mobility/options", { credentials: "include" })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (data) setOptions(data);
+        if (data) setOptions(data); else setError("Unable to load companies");
       })
-      .catch(() => {});
+      .catch(err => setError(String(err)));
   }, []);
 
   useEffect(() => {
@@ -104,10 +107,14 @@ export default function MobilityPage() {
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
+    await submit(false);
+  }
+
+  async function submit(preview:boolean) {
     setError(null);
     setStatusMsg(null);
     try {
-      const res = await fetch("/api/v1/mobility/requests", {
+      const res = await fetch(preview ? "/api/v1/mobility/qualification" : "/api/v1/mobility/requests", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
@@ -119,6 +126,12 @@ export default function MobilityPage() {
         }),
       });
       if (!res.ok) throw new Error(await res.text());
+      if (preview) {
+        const result = await res.json();
+        if (result.eligible) setStatusMsg(isAr ? "مؤهل للمنصب" : "Qualified for this position");
+        else setError((isAr ? "متطلبات غير مستوفاة — " : "Missing requirements — ") + result.gaps.join(", "));
+        return;
+      }
       setStatusMsg(isAr ? "تم إنشاء طلب التنقل بنجاح" : "Mobility request created");
       await loadRequests(companyId);
     } catch (err: unknown) {
@@ -155,8 +168,9 @@ export default function MobilityPage() {
         const rows = await res.json();
         setExtensionsByReq((prev) => ({ ...prev, [reqId]: rows }));
       }
-    } catch {
-      // ignore
+      else throw new Error(await res.text());
+    } catch (err) {
+      setError(String(err));
     }
   }
 
@@ -222,7 +236,12 @@ export default function MobilityPage() {
           </label>
           <select
             value={companyId}
-            onChange={(e) => setCompanyId(e.target.value)}
+            onChange={(e) => {
+              setCompanyId(e.target.value);
+              setSelectedHistory([]); setRequests([]); setExtensionsByReq({}); setStatusMsg(null);
+              setForm({...form, employee_id:"", revision_id:"", source_assignment_id:"",
+                destination_company_id:"", destination_unit_id:"", binding_id:"", destination_role:"", destination_cost_center_id:""});
+            }}
             className="border rounded px-3 py-1.5 text-sm min-w-[200px]"
           >
             <option value="">{isAr ? "اختر الشركة" : "Select Company"}</option>
@@ -273,7 +292,7 @@ export default function MobilityPage() {
         </select>
         <select
           value={form.destination_company_id}
-          onChange={(e) => setForm({ ...form, destination_company_id: e.target.value })}
+          onChange={(e) => setForm({ ...form, destination_company_id: e.target.value, destination_unit_id:"", binding_id:"", destination_role:"", destination_cost_center_id:"" })}
           className="border rounded px-2 py-1.5 text-sm"
           required
         >
@@ -284,7 +303,7 @@ export default function MobilityPage() {
         </select>
         <select
           value={form.destination_unit_id}
-          onChange={(e) => setForm({ ...form, destination_unit_id: e.target.value })}
+          onChange={(e) => setForm({ ...form, destination_unit_id: e.target.value, binding_id:"", destination_role:"" })}
           className="border rounded px-2 py-1.5 text-sm"
           required
         >
@@ -294,16 +313,22 @@ export default function MobilityPage() {
           ))}
         </select>
         <select
-          value={form.destination_role}
-          onChange={(e) => setForm({ ...form, destination_role: e.target.value })}
+          value={form.binding_id}
+          onChange={(e) => {
+            const binding = options.bindings.find(b => b.id === e.target.value);
+            setForm({...form, binding_id:e.target.value, destination_role:binding?.title ?? ""});
+          }}
           className="border rounded px-2 py-1.5 text-sm"
           required
         >
-          <option value="">{isAr ? "اختر الدور المهني" : "Select Destination Role"}</option>
-          {options.roles.map((role) => (
-            <option key={role} value={role}>{role}</option>
+          <option value="">{isAr ? "المنصب والوظيفة المعتمدة" : "Position and approved job"}</option>
+          {options.bindings.filter(b => b.company_id === form.destination_company_id &&
+            b.department_id === form.destination_unit_id).map(b => (
+            <option key={b.id} value={b.id}>{b.title} — {isAr ? b.job_ar : b.job_en}</option>
           ))}
         </select>
+        <button type="button" className="border rounded p-2" disabled={!form.binding_id || !form.employee_id}
+          onClick={() => submit(true)}>{isAr ? "تحقق من التأهيل" : "Check qualification"}</button>
         <select
           value={form.destination_cost_center_id}
           onChange={(e) => setForm({ ...form, destination_cost_center_id: e.target.value })}
@@ -359,7 +384,7 @@ export default function MobilityPage() {
               </div>
             </div>
             <div className="flex flex-wrap gap-2">
-              {r.status === "PendingSourceApproval" && (
+              {r.status === "PendingSourceApproval" && companyId === r.source_company_id && (
                 <>
                   <button
                     type="button"
@@ -377,7 +402,7 @@ export default function MobilityPage() {
                   </button>
                 </>
               )}
-              {r.status === "PendingDestinationApproval" && (
+              {r.status === "PendingDestinationApproval" && companyId === r.destination_company_id && (
                 <>
                   <button
                     type="button"
@@ -395,7 +420,7 @@ export default function MobilityPage() {
                   </button>
                 </>
               )}
-              {r.status === "Approved" && (
+              {r.status === "Approved" && companyId === r.destination_company_id && (
                 <button
                   type="button"
                   onClick={() => handleAction(r.id, `execute?company_id=${encodeURIComponent(r.destination_company_id)}`)}
@@ -421,7 +446,7 @@ export default function MobilityPage() {
                         return;
                       }
                       handleAction(r.id, "extensions", {
-                        company_id: r.destination_company_id,
+                        company_id: companyId,
                         new_end_at: new Date(extEndAt).toISOString(),
                       });
                     }}
@@ -431,7 +456,7 @@ export default function MobilityPage() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleAction(r.id, `return?company_id=${encodeURIComponent(r.source_company_id)}`, { reason: "Early return" })}
+                    onClick={() => handleAction(r.id, `return?company_id=${encodeURIComponent(companyId)}`, { reason: "Early return" })}
                     className="px-2.5 py-1 rounded bg-amber-600 text-white text-xs"
                   >
                     {isAr ? "إعادة الموظف" : "Return Employee"}
@@ -459,7 +484,7 @@ export default function MobilityPage() {
                   <div key={ext.id} className="flex flex-wrap items-center justify-between gap-2 text-xs bg-gray-50 p-2 rounded">
                     <span>{ext.status} — {ext.new_end_at} ({ext.requested_by})</span>
                     <div className="flex gap-1">
-                      {ext.status === "PendingSourceApproval" && (
+                      {ext.status === "PendingSourceApproval" && companyId === r.source_company_id && (
                         <>
                           <button
                             type="button"
@@ -477,7 +502,7 @@ export default function MobilityPage() {
                           </button>
                         </>
                       )}
-                      {ext.status === "PendingDestinationApproval" && (
+                      {ext.status === "PendingDestinationApproval" && companyId === r.destination_company_id && (
                         <>
                           <button
                             type="button"

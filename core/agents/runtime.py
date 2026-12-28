@@ -76,14 +76,21 @@ def _check_policy(db, task):
             .filter(
                 EmployeeMobilityRequest.destination_assignment_id == task.assignment_id,
                 EmployeeMobilityRequest.destination_company_id == task.company_id,
-                EmployeeMobilityRequest.mobility_type == "TemporarySecondment",
+
             )
             .first()
         )
         if mob is not None:
             now_dt = datetime.now(timezone.utc)
-            if mob.status != "InProgress" or now_dt < mob.start_at or (mob.end_at is not None and now_dt >= mob.end_at):
+            if mob.status != ("InProgress" if mob.mobility_type == "TemporarySecondment" else "Completed") or now_dt < mob.start_at or (mob.end_at is not None and now_dt >= mob.end_at):
                 raise RuntimeDenied("Secondment period is not active", category="mobility_expired")
+            from core.mobility.service import evaluate_qualification_gaps
+            if not evaluate_qualification_gaps(
+                db, employee_id=mob.employee_id, revision_id=mob.revision_id,
+                destination_company_id=mob.destination_company_id, destination_role=mob.destination_role,
+                destination_unit_id=mob.destination_unit_id, binding_id=mob.binding_id,
+            )["eligible"]:
+                raise RuntimeDenied("Professional qualification invalid", category="mobility_qualification")
     agent = db.query(Agent).filter_by(id=task.agent_id).populate_existing().first()
     if agent and agent.manufactured:
         from core.workforce.service import validation_agent

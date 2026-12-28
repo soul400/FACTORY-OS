@@ -25,7 +25,7 @@ from infrastructure.database.session import SessionLocal
 from test_governance_registry import isolated_clients  # noqa: F401
 
 
-def _setup_two_companies_and_employee(username: str):
+def _setup_two_companies_and_employee(username: str, **options):
     from core.auth.service import bootstrap, hash_password
     from test_recruitment import act, complete, prepared, client as rec_client
     from test_workforce_foundry import client as b3_client
@@ -36,7 +36,7 @@ def _setup_two_companies_and_employee(username: str):
     assert rec_client.post("/api/v1/auth/login", json={"username": username, "password": "GovPass123!"}).status_code == 200
     assert b3_client.post("/api/v1/auth/login", json={"username": username, "password": "GovPass123!"}).status_code == 200
 
-    env, url = prepared(qualified=True)
+    env, url = prepared(qualified=True, **options)
     complete(env, url)
     assert act(url, "Recommend", 5, env["reviewer"]).status_code == 200
     rec_id = url.rsplit("/", 1)[-1]
@@ -75,7 +75,21 @@ def _setup_two_companies_and_employee(username: str):
         comp_b = VirtualCompany(name=f"Dest Sports Co {username}", organization_id=org_b.id, managed=True, status="Active")
         db.add(comp_b)
         db.flush()
-        unit_b_id = f"unit-b-{username}"
+        from infrastructure.database.models import Department, Position
+        department = Department(organization_id=org_b.id, name="Editorial")
+        db.add(department)
+        db.flush()
+        unit_b_id = department.id
+        position = Position(organization_id=org_b.id, department_id=unit_b_id, title="Editor")
+        db.add(position)
+        db.add(CompanyMembership(company_id=comp_b.id, user_id=env["reviewer_id"], role="manager"))
+        db.flush()
+        binding = mobility_service.bind_position(
+            db, actor=env["reviewer_id"], company=comp_b.id, department=unit_b_id,
+            position=position.id, unit=unit_a_id,
+            requirements=dict(blueprint=env["data"]["blueprint"], programs=[env["program"]["id"]],
+                              specialization=None, excluded=[], criteria=[]))
+
         cc_b = placement_service.create_cost_center(db, company_id=comp_b.id, code="CC-MOB-B", name="Mob B", allocated_budget=Decimal("1000.00"))
 
         u_mgr = User(username=f"{username}-mgr", display_name=f"{username} Manager", password_hash=hash_password("GovPass123!"), role="operator", is_active=True)
@@ -86,6 +100,7 @@ def _setup_two_companies_and_employee(username: str):
         db.commit()
 
         return {
+            "position": position.id, "env": env, "binding": binding, "cert": env["cert"],
             "comp_a_id": comp_a_id,
             "unit_a_id": unit_a_id,
             "assign_a_id": ag_a.assignment_id,
@@ -117,9 +132,8 @@ def test_b66_permanent_transfer_e2e_isolation_and_fresh_activation(isolated_clie
             source_assignment_id=ctx["assign_a_id"],
             destination_company_id=ctx["comp_b_id"],
             destination_unit_id=ctx["unit_b_id"],
-            destination_role="Sports Analyst",
+            destination_role="Editor", binding_id=ctx["binding"],
             destination_cost_center_id=ctx["cc_b_id"],
-            recruitment_request_id=ctx["rec_id"],
             requested_by="mob-requester",
             start_at=now,
             reserved_amount=Decimal("150.00"),
@@ -194,9 +208,8 @@ def test_b66_temporary_secondment_extend_return_and_immutability(isolated_client
             source_assignment_id=ctx["assign_a_id"],
             destination_company_id=ctx["comp_b_id"],
             destination_unit_id=ctx["unit_b_id"],
-            destination_role="Guest Editor",
+            destination_role="Editor", binding_id=ctx["binding"],
             destination_cost_center_id=ctx["cc_b_id"],
-            recruitment_request_id=ctx["rec_id"],
             requested_by="sec-req",
             start_at=now,
             end_at=now + timedelta(days=7),
@@ -241,7 +254,7 @@ def test_b66_temporary_secondment_extend_return_and_immutability(isolated_client
         db.rollback()
 
 
-def test_b66_financial_reconciliation_and_automatic_expiration(isolated_clients):
+def test_b66_financial_reconciliation_and_automatic_expiration(isolated_clients, monkeypatch):
     ctx = _setup_two_companies_and_employee("b66-exp-owner")
     now = datetime.now(timezone.utc)
 
@@ -258,12 +271,11 @@ def test_b66_financial_reconciliation_and_automatic_expiration(isolated_clients)
             source_assignment_id=ctx["assign_a_id"],
             destination_company_id=ctx["comp_b_id"],
             destination_unit_id=ctx["unit_b_id"],
-            destination_role="Temp Analyst",
+            destination_role="Editor", binding_id=ctx["binding"],
             destination_cost_center_id=ctx["cc_b_id"],
-            recruitment_request_id=ctx["rec_id"],
             requested_by="exp-req",
             start_at=now - timedelta(days=5),
-            end_at=now - timedelta(minutes=1),
+            end_at=now + timedelta(minutes=1),
             reserved_amount=Decimal("125.00"),
         )
         mobility_service.approve_source_mobility(
@@ -277,6 +289,7 @@ def test_b66_financial_reconciliation_and_automatic_expiration(isolated_clients)
 
         assert db.get(CompanyCostCenter, ctx["cc_b_id"]).reserved_budget == Decimal("125.00")
 
+        monkeypatch.setattr(mobility_service, "_utcnow", lambda: now + timedelta(minutes=3))
         returned = mobility_service.process_expired_secondments(db)
         db.commit()
         assert mob.id in returned
@@ -316,7 +329,7 @@ def test_b66_authenticated_http_rbac_and_cross_company_isolation(isolated_client
             "source_assignment_id": ctx["assign_a_id"],
             "destination_company_id": ctx["comp_b_id"],
             "destination_unit_id": ctx["unit_b_id"],
-            "destination_role": "HTTP Role",
+            "destination_role": "Editor", "binding_id": ctx["binding"],
             "destination_cost_center_id": ctx["cc_b_id"],
             "start_at": now.isoformat(),
             "reserved_amount": "50.00",
@@ -348,12 +361,11 @@ def test_b66_worker_run_once_auto_expires_secondment_and_denies_runtime(isolated
             source_assignment_id=ctx["assign_a_id"],
             destination_company_id=ctx["comp_b_id"],
             destination_unit_id=ctx["unit_b_id"],
-            destination_role="Expired Worker Role",
+            destination_role="Editor", binding_id=ctx["binding"],
             destination_cost_center_id=ctx["cc_b_id"],
-            recruitment_request_id=ctx["rec_id"],
             requested_by="wexp-req",
             start_at=now - timedelta(days=3),
-            end_at=now - timedelta(minutes=2),
+            end_at=now + timedelta(minutes=2),
             reserved_amount=Decimal("80.00"),
         )
         mobility_service.approve_source_mobility(
@@ -392,6 +404,7 @@ def test_b66_worker_run_once_auto_expires_secondment_and_denies_runtime(isolated
 
     monkeypatch.setattr(ModelGateway, "generate", should_not_run)
     # Worker run_once() automatically expires the secondment before claiming
+    monkeypatch.setattr(mobility_service, "_utcnow", lambda: now + timedelta(minutes=3))
     run_once("b66-exp-worker")
 
     with SessionLocal() as db:
@@ -424,9 +437,8 @@ def test_b66_runtime_active_future_and_expired_secondment_denial(isolated_client
             source_assignment_id=ctx["assign_a_id"],
             destination_company_id=ctx["comp_b_id"],
             destination_unit_id=ctx["unit_b_id"],
-            destination_role="Active Secondment Role",
+            destination_role="Editor", binding_id=ctx["binding"],
             destination_cost_center_id=ctx["cc_b_id"],
-            recruitment_request_id=ctx["rec_id"],
             requested_by="rt-req",
             start_at=now - timedelta(hours=1),
             end_at=now + timedelta(hours=2),
@@ -518,9 +530,8 @@ def test_b66_controlled_extension_and_missing_certificate_denial(isolated_client
             source_assignment_id=ctx["assign_a_id"],
             destination_company_id=ctx["comp_b_id"],
             destination_unit_id=ctx["unit_b_id"],
-            destination_role="Guest Editor",
+            destination_role="Editor", binding_id=ctx["binding"],
             destination_cost_center_id=ctx["cc_b_id"],
-            recruitment_request_id=ctx["rec_id"],
             requested_by="ext-req",
             start_at=now,
             end_at=now + timedelta(days=5),
@@ -598,9 +609,8 @@ def test_b66_certificate_valid_until_expired_and_extension_rejection(isolated_cl
             source_assignment_id=ctx["assign_a_id"],
             destination_company_id=ctx["comp_b_id"],
             destination_unit_id=ctx["unit_b_id"],
-            destination_role="Guest Editor",
+            destination_role="Editor", binding_id=ctx["binding"],
             destination_cost_center_id=ctx["cc_b_id"],
-            recruitment_request_id=ctx["rec_id"],
             requested_by="vuntil-req",
             start_at=now,
             end_at=now + timedelta(days=5),
@@ -653,3 +663,128 @@ def test_b66_expired_certificate_valid_until_and_role_mismatch(isolated_clients)
         assert gaps_role["eligible"] is False
         assert "missing_destination_role" in gaps_role["gaps"]
         assert "missing_required_certificate" in gaps_role["gaps"]
+
+def mobility_data(ctx):
+    now = datetime.now(timezone.utc)
+    return dict(mobility_type="TemporarySecondment", employee_id=ctx["emp_id"], revision_id=ctx["rev_id"],
+                source_company_id=ctx["comp_a_id"], source_assignment_id=ctx["assign_a_id"],
+                destination_company_id=ctx["comp_b_id"], destination_unit_id=ctx["unit_b_id"],
+                destination_role="Editor", binding_id=ctx["binding"], destination_cost_center_id=ctx["cc_b_id"],
+                requested_by="initiator", start_at=now, end_at=now + timedelta(days=1),
+                reserved_amount=Decimal("75.00"))
+
+
+def approve_both(db, ctx, identity):
+    mobility_service.approve_source_mobility(db, mobility_request_id=identity, company_id=ctx["comp_a_id"],
+                                            reviewer_id="source", decision="Approved")
+    with pytest.raises(PermissionError, match="Independent"):
+        mobility_service.approve_destination_mobility(db, mobility_request_id=identity, company_id=ctx["comp_b_id"],
+                                                     reviewer_id="source", decision="Approved")
+    mobility_service.approve_destination_mobility(db, mobility_request_id=identity, company_id=ctx["comp_b_id"],
+                                                 reviewer_id="destination", decision="Approved")
+
+
+def test_stale_evidence_and_duplicate_protection(isolated_clients):
+    from concurrent.futures import ThreadPoolExecutor
+    from governance_fixture import academy
+    ctx = _setup_two_companies_and_employee("mob-stale")
+    data = mobility_data(ctx)
+    with SessionLocal() as db:
+        with pytest.raises(ValueError, match="target company"):
+            placement_service.verify_recruitment(db, ctx["rec_id"], ctx["unit_a_id"], ctx["comp_b_id"])
+        for override in [dict(binding_id=ctx["position"]), dict(destination_unit_id=ctx["unit_a_id"]),
+                         dict(destination_role="Other"), dict(recruitment_request_id=ctx["rec_id"])]:
+            with pytest.raises(ValueError, match="qualification|recruitment"):
+                mobility_service.request_mobility(db, **(data | override))
+
+    def submit(_):
+        with SessionLocal() as db:
+            try:
+                identity = mobility_service.request_mobility(db, **data).id
+                db.commit()
+                return identity
+            except ValueError as exc:
+                assert "already has an open" in str(exc)
+                return None
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(submit, range(2)))
+    assert results.count(None) == 1
+    identity = next(filter(None, results))
+    with SessionLocal() as db:
+        approve_both(db, ctx, identity)
+        db.commit()
+        for action in ["Suspended", "Revoked"]:
+            academy.post(academy.A + "/certificates/" + ctx["cert"] + "/decisions",
+                         dict(action=action, reason="Independent professional review"), ctx["env"]["certifier"])
+            with pytest.raises(ValueError, match=action):
+                mobility_service.execute_mobility(db, mobility_request_id=identity, actor_id="execute")
+            db.rollback()
+            assert db.get(CompanyCostCenter, ctx["cc_b_id"]).reserved_budget == 0
+            assert db.get(PlacementAgreement, ctx["ag_a_id"]).status == "Active"
+            assert db.scalar(text("select count(*) from employee_capacity_windows where status='Reserved'")) == 1
+
+
+def test_expiry_blocks_extension_but_allows_return(isolated_clients, monkeypatch):
+    from core.academy import service as academy
+    from core.academy.models import AcademyCertificate
+    from infrastructure.database.models import PlacementRequest
+    until = datetime.now(timezone.utc) + timedelta(hours=1)
+    ctx = _setup_two_companies_and_employee("mob-expiry", valid_until=until.isoformat())
+    with SessionLocal() as db:
+        req = mobility_service.request_mobility(db, **mobility_data(ctx))
+        approve_both(db, ctx, req.id)
+        mobility_service.execute_mobility(db, mobility_request_id=req.id, actor_id="execute")
+        db.commit()
+        placement = db.query(PlacementRequest).filter_by(mobility_request_id=req.id).one()
+        assert placement.recruitment_request_id is None
+        ext = mobility_service.request_extension(db, mobility_request_id=req.id, company_id=ctx["comp_a_id"],
+                                                 requested_by="initiator", new_end_at=req.end_at + timedelta(days=1))
+        mobility_service.decide_extension_source(db, extension_id=ext.id, company_id=ctx["comp_a_id"],
+                                                 reviewer_id="source", decision="Approved")
+        db.commit()
+        assert db.get(AcademyCertificate, ctx["cert"]).valid_until == until
+        monkeypatch.setattr(academy, "utcnow", lambda: until + timedelta(seconds=1))
+        with pytest.raises(ValueError, match="Expired"):
+            mobility_service.decide_extension_destination(db, extension_id=ext.id, company_id=ctx["comp_b_id"],
+                                                          reviewer_id="destination", decision="Approved")
+        db.rollback()
+        mobility_service.return_secondment(db, mobility_request_id=req.id, actor_id="return", reason="Safe close")
+        db.commit()
+        assert db.get(CompanyCostCenter, ctx["cc_b_id"]).reserved_budget == 0
+        assert db.get(CompanyAssignment, req.destination_assignment_id).ended_at
+        assert not db.get(PlacementAgreement, req.source_agreement_id).runtime_activation_authorized
+        assert db.scalar(text("select status from employee_capacity_windows where placement_request_id=:p"),
+                         {"p": placement.id}) == "Released"
+
+
+def test_unrelated_program_and_insufficient_level(isolated_clients):
+    from test_recruitment import Registry, academy, client, competency, framework
+
+    def map_skill(env):
+        reg = Registry(client, env["unit"])
+        academy.post(academy.F + "/access/grants",
+                     dict(user_id=reg.uid["id"], unit_id=env["unit"], role="academy_trainer"))
+        target = reg.approve(competency(reg.approve(framework())["id"]))
+        env["target"] = target["id"]
+        reg.approve(dict(kind="Mapping", origin="Academy", origin_id=env["framework"]["id"], step=0,
+                         legacy="neutral-accuracy", target_id=target["id"], level="L1 Foundation",
+                         justification="Verified professional level"))
+
+    ctx = _setup_two_companies_and_employee("mob-level", before_publish=map_skill)
+    env = ctx["env"]
+    other = env["definition"]("Program", "another-program", framework_id=env["framework"]["id"],
+        baseline=academy.exercise("another-initial", "Return an initial sentence."),
+        exercises=[academy.exercise("another-practice", "Return a training sentence.")],
+        token_budget=100000, task_token_cap=8192, max_attempts=2, feedback="Review contract failures and retry.")
+    with SessionLocal() as db:
+        for programs, criteria, gap in [
+            ([other["id"]], [], "Certificate"),
+            ([env["program"]["id"]], [dict(id=env["target"], level="L5 Principal", mandatory=True, weight=1)], "Competency")
+        ]:
+            binding = mobility_service.bind_position(db, actor=env["reviewer_id"], company=ctx["comp_b_id"],
+                department=ctx["unit_b_id"], position=ctx["position"], unit=env["unit"],
+                requirements=dict(blueprint=env["data"]["blueprint"], programs=programs, specialization=None,
+                                  excluded=[], criteria=criteria))
+            with pytest.raises(ValueError, match=gap):
+                mobility_service.request_mobility(db, **(mobility_data(ctx) | dict(binding_id=binding)))

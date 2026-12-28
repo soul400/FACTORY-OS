@@ -34,14 +34,16 @@ def act(url, kind, seq, who=client, profile=None, token=None):
     )
 
 
-def prepared(qualified=True):
+def prepared(qualified=True, *, before_publish=None, valid_until=None):
     env, path, body = bank.setup()
     unit = env["unit"]
     uid, peer = academy.account("recruitment-peer", "recruitment_reviewer", unit)
     env.update(reviewer_id=uid["id"], reviewer=peer)
     if qualified:
         _, ev = academy.complete(env)
-        cert = academy.certify(env, ev)
+        cert = academy.certify(env, ev, valid_until=valid_until)
+        if before_publish:
+            before_publish(env)
         env["cert"] = cert["id"]
         body["certificates"] = [cert["id"]]
         env["profile"] = bank.publish(env, path, body).split("/")[-1]
