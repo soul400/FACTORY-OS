@@ -73,7 +73,7 @@ def verify_recruitment(
     db: Session,
     recruitment_request_id: str,
     unit_id: str,
-    company_id: str | None = None,
+    company_id: str,
     candidate_employee_id: str | None = None,
     candidate_revision_id: str | None = None,
 ) -> None:
@@ -89,7 +89,7 @@ def verify_recruitment(
     ).first()
     if not rec_row or rec_row[0] != unit_id or rec_row[3] != "Recommend":
         raise ValueError("Placement requires an approved Recommend recruitment request in the same unit")
-    if company_id and rec_row[1] != company_id:
+    if not company_id or rec_row[1] != company_id:
         raise ValueError("Recruitment request does not belong to target company")
     if rec_row[2] <= _utcnow():
         raise ValueError("Recruitment request has expired")
@@ -109,6 +109,17 @@ def verify_recruitment(
         ).first()
         if not matched:
             raise ValueError("Candidate employee or revision is not eligible in the recommended run")
+        from fastapi import HTTPException
+        from apps.api.routers import recruitment
+        try:
+            opening = recruitment.head(db, unit_id, company_id, recruitment_request_id)
+            catalog = recruitment.Catalog(db, unit_id)
+            if (matched.profile not in opening.shortlist or
+                    recruitment.freeze(db, unit_id, opening.spec["input"], catalog) != opening.spec):
+                raise ValueError("Recommendation no longer applies")
+            recruitment.recheck(db, opening, matched.profile, catalog)
+        except HTTPException as exc:
+            raise ValueError("Recruitment recommendation is no longer current") from exc
 
 
 def request_placement(

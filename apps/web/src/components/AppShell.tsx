@@ -35,6 +35,7 @@ const NAV_ITEMS = [
   { href: "/agents", ar: "الوكلاء الرقميون", en: "Digital Agents", icon: Bot },
   { href: "/studio", ar: "استوديو الوكيل", en: "Agent Studio", icon: Sliders },
   { href: "/organization", ar: "الهيكل التنظيمي", en: "Organization", icon: Building2 },
+  { href: "/mobility", ar: "نقل وإعارة الموظفين", en: "Employee Mobility", icon: Building2 },
   { href: "/company-workspace", ar: "مساحة الشركات", en: "Company Workspace", icon: Building2 },
   { href: "/companies", ar: "الشركات الافتراضية", en: "Virtual Companies", icon: Building2 },
   { href: "/foundry", ar: "مسبك المنتجات", en: "Product Foundry", icon: Sparkles },
@@ -90,7 +91,7 @@ export function AppShell({
             </button>
           </div>
           <nav className="p-3 flex lg:flex-col gap-1 overflow-x-auto">
-            {NAV_ITEMS.filter(item => operatorRole === "owner" || ["/company-workspace", "/factory-hq"].includes(item.href)).map((item) => {
+            {NAV_ITEMS.filter(item => operatorRole === "owner" || ["/company-workspace", "/factory-hq", "/mobility"].includes(item.href)).map((item) => {
               const Icon = item.icon;
               const active = pathname === item.href;
               return (

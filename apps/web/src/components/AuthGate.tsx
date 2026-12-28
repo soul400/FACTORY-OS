@@ -63,7 +63,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     } finally { setBusy(false); }
   }
 
-  if (state === "ready") return <OperatorRole.Provider value={role}>{role === "operator" && !["/company-workspace", "/factory-hq"].includes(pathname) ? <main className="mx-auto max-w-lg p-10 text-center"><h1 className="text-xl font-semibold">{tr("مساحة الشركات", "Company workspace")}</h1><p className="my-4">{tr("حسابك مخصص للنطاقات التي تم منحك صلاحياتها.", "Your account is limited to explicitly granted scopes.")}</p><Link href="/company-workspace" className="rounded bg-blue-700 px-4 py-2 text-white">{tr("فتح مساحة الشركات", "Open company workspace")}</Link><Link href="/factory-hq" className="block mt-4 text-blue-700">{tr("فتح مقر المصنع", "Open Factory HQ")}</Link></main> : children}<button
+  if (state === "ready") return <OperatorRole.Provider value={role}>{role === "operator" && !["/company-workspace", "/factory-hq", "/mobility"].includes(pathname) ? <main className="mx-auto max-w-lg p-10 text-center"><h1 className="text-xl font-semibold">{tr("مساحة الشركات", "Company workspace")}</h1><p className="my-4">{tr("حسابك مخصص للنطاقات التي تم منحك صلاحياتها.", "Your account is limited to explicitly granted scopes.")}</p><Link href="/company-workspace" className="rounded bg-blue-700 px-4 py-2 text-white">{tr("فتح مساحة الشركات", "Open company workspace")}</Link><Link href="/factory-hq" className="block mt-4 text-blue-700">{tr("فتح مقر المصنع", "Open Factory HQ")}</Link></main> : children}<button
     onClick={async () => { try {
       const r = await apiFetch(API_URL + "/api/v1/auth/logout", { method: "POST" });
       if (r.ok) setState("login");

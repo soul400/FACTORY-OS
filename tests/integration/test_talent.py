@@ -277,7 +277,7 @@ def test_talent_migration_and_interrupted_upgrade():
         with engine.connect() as db:
             names = db.scalars(
                 text(
-                    "select tablename from pg_tables where schemaname='public' and tablename<>'alembic_version' and tablename not like 'talent_%' and tablename not in ('company_cost_centers','placement_requests','placement_authorizations','placement_agreements','employee_capacity_windows','company_accounting_holds','placement_history','employee_lifecycle_activations','employee_lifecycle_events')"
+                    "select tablename from pg_tables where schemaname='public' and tablename<>'alembic_version' and tablename not like 'talent_%' and tablename not in ('company_cost_centers','placement_requests','placement_authorizations','placement_agreements','employee_capacity_windows','company_accounting_holds','placement_history','employee_lifecycle_activations','employee_lifecycle_events','employee_mobility_requests','employee_mobility_approvals','employee_mobility_agreements','employee_mobility_events','employee_mobility_extensions')"
                 )
             )
             return {
@@ -307,7 +307,7 @@ def test_talent_migration_and_interrupted_upgrade():
         event.remove(Engine, "after_cursor_execute", interrupt)
     assert snapshot() == old
     command.upgrade(cfg, "head")
-    assert snapshot() == old and not client.get(url).json()["items"]
+    assert snapshot() == (old | {"mobility_bindings": []}) and not client.get(url).json()["items"]
     create(url, body)
     with pytest.raises(RuntimeError, match="Refusing downgrade"):
         command.downgrade(cfg, "0014_competency_governance")

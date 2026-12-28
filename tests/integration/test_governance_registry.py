@@ -201,7 +201,7 @@ def test_governance_migration_preserves_history_and_atomic_rollback():
         with engine.connect() as db:
             names = db.execute(
                 text(
-                    "select tablename from pg_tables where schemaname='public' and tablename<>'alembic_version' and tablename not like 'governance_%' and tablename not like 'talent_%' and tablename not in ('company_cost_centers','placement_requests','placement_authorizations','placement_agreements','employee_capacity_windows','company_accounting_holds','placement_history','employee_lifecycle_activations','employee_lifecycle_events')"
+                    "select tablename from pg_tables where schemaname='public' and tablename<>'alembic_version' and tablename not like 'governance_%' and tablename not like 'talent_%' and tablename not in ('company_cost_centers','placement_requests','placement_authorizations','placement_agreements','employee_capacity_windows','company_accounting_holds','placement_history','employee_lifecycle_activations','employee_lifecycle_events','employee_mobility_requests','employee_mobility_approvals','employee_mobility_agreements','employee_mobility_events','employee_mobility_extensions')"
                 )
             ).scalars()
             return {
@@ -229,7 +229,7 @@ def test_governance_migration_preserves_history_and_atomic_rollback():
         assert db.scalar(text("select to_regclass('governance_revisions')")) is None
     assert before == snapshot()
     command.upgrade(cfg, "head")
-    assert before == snapshot()
+    assert (before | {"mobility_bindings": []}) == snapshot()
     reg.draft(framework())
     with pytest.raises(RuntimeError, match="Refusing downgrade"):
         command.downgrade(cfg, "0013_coordination")

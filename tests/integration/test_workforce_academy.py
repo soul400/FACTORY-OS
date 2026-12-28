@@ -179,6 +179,7 @@ def setup(*, bad=False, human=True, tool=False, token_budget=100000):
     )
     return dict(
         unit=unit,
+        definition=definition,
         departments=ds,
         employee=emp,
         blueprint=bp,
@@ -511,7 +512,7 @@ def test_0012_upgrade_preserves_b3_records_and_refuses_populated_downgrade():
             names = (
                 db.execute(
                     text(
-                        "select tablename from pg_tables where schemaname='public' and tablename<>'alembic_version' and tablename not in ('company_cost_centers','placement_requests','placement_authorizations','placement_agreements','employee_capacity_windows','company_accounting_holds','placement_history','employee_lifecycle_activations','employee_lifecycle_events') order by 1"
+                        "select tablename from pg_tables where schemaname='public' and tablename<>'alembic_version' and tablename not in ('company_cost_centers','placement_requests','placement_authorizations','placement_agreements','employee_capacity_windows','company_accounting_holds','placement_history','employee_lifecycle_activations','employee_lifecycle_events','employee_mobility_requests','employee_mobility_approvals','employee_mobility_agreements','employee_mobility_events','employee_mobility_extensions') order by 1"
                     )
                 )
                 .scalars()
@@ -534,7 +535,7 @@ def test_0012_upgrade_preserves_b3_records_and_refuses_populated_downgrade():
 
     before = snapshot()
     command.upgrade(cfg, "head")
-    assert snapshot() == before
+    assert snapshot() == (before | {"mobility_bindings": []})
     framework = post(
         A + "/definitions",
         dict(

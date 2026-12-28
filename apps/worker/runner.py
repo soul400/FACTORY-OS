@@ -34,6 +34,9 @@ def run_once(worker_id: str) -> bool:
     try:
         heartbeat(db, worker_id)
         recover_expired_leases(db)
+        from core.mobility.service import process_expired_secondments
+        if process_expired_secondments(db, actor_id=f"worker:{worker_id}"):
+            db.commit()
         task = claim_next_queued_task(db, worker_id=worker_id)
         if task is None:
             return False

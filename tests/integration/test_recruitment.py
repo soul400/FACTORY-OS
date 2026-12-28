@@ -34,14 +34,16 @@ def act(url, kind, seq, who=client, profile=None, token=None):
     )
 
 
-def prepared(qualified=True):
+def prepared(qualified=True, *, before_publish=None, valid_until=None):
     env, path, body = bank.setup()
     unit = env["unit"]
     uid, peer = academy.account("recruitment-peer", "recruitment_reviewer", unit)
     env.update(reviewer_id=uid["id"], reviewer=peer)
     if qualified:
         _, ev = academy.complete(env)
-        cert = academy.certify(env, ev)
+        cert = academy.certify(env, ev, valid_until=valid_until)
+        if before_publish:
+            before_publish(env)
         env["cert"] = cert["id"]
         body["certificates"] = [cert["id"]]
         env["profile"] = bank.publish(env, path, body).split("/")[-1]
@@ -218,7 +220,7 @@ def test_0016_rollback_and_history():
         with engine.connect() as db:
             names = db.scalars(
                 text(
-                    "select tablename from pg_tables where schemaname='public' and tablename not in ('alembic_version','talent_actions','talent_matches','talent_requests','company_cost_centers','placement_requests','placement_authorizations','placement_agreements','employee_capacity_windows','company_accounting_holds','placement_history','employee_lifecycle_activations','employee_lifecycle_events')"
+                    "select tablename from pg_tables where schemaname='public' and tablename not in ('alembic_version','talent_actions','talent_matches','talent_requests','company_cost_centers','placement_requests','placement_authorizations','placement_agreements','employee_capacity_windows','company_accounting_holds','placement_history','employee_lifecycle_activations','employee_lifecycle_events','employee_mobility_requests','employee_mobility_approvals','employee_mobility_agreements','employee_mobility_events','employee_mobility_extensions')"
                 )
             )
             return {
@@ -250,7 +252,7 @@ def test_0016_rollback_and_history():
     with engine.connect() as db:
         assert db.scalar(text("select to_regclass('talent_requests')")) is None
     command.upgrade(cfg, "head")
-    assert before == snapshot()
+    assert (before | {"mobility_bindings": []}) == snapshot()
 
 
 def test_sparse_directory_last_valid_window():
