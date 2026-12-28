@@ -246,12 +246,26 @@ def preview(db, actor, d):
             db.scalar(text("select pg_try_advisory_xact_lock(67268001)")),
             "Planner busy",
         )
-        system = "Return a staffing JSON proposal only. Reuse compatible family, job and blueprint codes. No tools or grants. Follow the response schema."
+        system = (
+            "Propose a team matching the requested total count exactly. "
+            "Use the supplied department names verbatim. Write real bilingual job titles, "
+            "distinct training and exam scenarios, and a concrete evidence criterion. "
+            "Use only lowercase ASCII slugs for family, code and blueprint. "
+            "Reuse compatible catalog codes. Return only JSON matching the schema. "
+            "Do not grant permissions or call tools."
+        )
         prompt = json.dumps(
-            dict(demand=d.model_dump(), catalog=[list(row) for row in catalog]),
+            dict(
+                demand=d.model_dump(exclude={"company_id", "unit_id", "resume_revision"}),
+                catalog=[list(row) for row in catalog],
+            ),
             ensure_ascii=False,
         )
         schema = Proposal.model_json_schema()
+        properties = schema["$defs"]["Role"]["properties"]
+        properties["department"] = {"type": "string", "enum": d.departments}
+        properties["count"]["maximum"] = d.count
+        schema["properties"]["roles"]["maxItems"] = min(d.count, 50)
         limit = min(4096, d.tokens // 2)
         ceiling = estimate_tokens(system + prompt + json.dumps(schema)) + limit
         check(ceiling <= d.tokens, "Planner request over budget")
