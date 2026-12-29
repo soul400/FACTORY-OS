@@ -43,7 +43,10 @@ class Mandate(b.Strict):
 
 
 class Review(b.Strict):
+    accept: bool | None = None
+    quote: str | None = Field(default=None, max_length=400)
     action: Literal[
+        "EvidenceReview",
         "Approve",
         "Review",
         "TechnicalReview",
@@ -429,6 +432,7 @@ def decide(
         "Stale or closed slot",
     )
     if p.action in (
+        "EvidenceReview",
         "Review",
         "RegistryReview",
         "FinalReview",
@@ -497,6 +501,10 @@ def decide(
                 else:
                     b.academy.review(db, user, value, b.a.DefinitionReview(**args))
             del s["review"]
+        elif p.action == "EvidenceReview":
+            from core.workforce.qualification import review
+
+            stage = review(db, plan, s, p, user)
         elif p.action == "TechnicalReview":
             rev = db.get(b.EmployeeRevision, s["revision"], with_for_update=True)
             b.reserve(
@@ -588,7 +596,9 @@ def first(p: initial.Initial, user=Depends(actor), db=Depends(get_db)):
 
 
 class RuntimeDecision(b.Strict):
-    action: Literal["Runtime"]
+    accept: bool | None = None
+    quote: str | None = Field(default=None, max_length=400)
+    action: Literal["EvidenceReview", "Runtime"]
     reason: str = Field(min_length=5, max_length=300)
     mandate: b.Word
 
@@ -604,3 +614,43 @@ def runtime(
         return dict(runtime=result.runtime_activation_authorized)
     except (ValueError, PermissionError):
         raise HTTPException(409, "Runtime checks failed") from None
+
+
+class DraftEdit(b.Strict):
+    digest: str
+    index: int = Field(ge=0, lt=50)
+    training: str = Field(min_length=10, max_length=180)
+    context: str = Field(min_length=10, max_length=450)
+
+
+@router.post("/drafts/{identity}")
+def revise(identity: UUID, edit: DraftEdit, user=Depends(actor), db=Depends(get_db)):
+    current = b.plan(db, user, identity)
+    body = current.body
+    b.check(
+        current.digest == edit.digest
+        and edit.index < len(body["roles"])
+        and not db.scalar(
+            text(
+                "select exists(select from workforce_records where parent=:id and kind='Approved')"
+            ),
+            dict(id=identity),
+        ),
+        "Only the current unapproved preview can be edited",
+    )
+    entry = body["roles"][edit.index]
+    b.check(
+        not entry["pins"]["assessment"]
+        and edit.training.casefold() != edit.context.casefold(),
+        "Create a separate curriculum with distinct cases",
+    )
+    entry["role"]["training"] = edit.training
+    entry["role"]["exam"] = edit.context[:180]
+    entry["case_context"] = edit.context
+    b.Role.model_validate(entry["role"])
+    body["previous_preview"] = str(identity)
+    new = m.record(
+        db, user, current.unit_id, current.company_id, "Preview", body, identity
+    )
+    db.commit()
+    return dict(new)
