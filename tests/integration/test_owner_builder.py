@@ -7,11 +7,15 @@ from infrastructure.database.session import SessionLocal
 from apps.worker.runner import run_once
 import test_workforce_foundry as foundry
 
-client = foundry.client
+from fastapi.testclient import TestClient
+from apps.api.main import app
+
+client = TestClient(app)
 url = "/api/v1/workforce"
 
 
 def setup(monkeypatch, n=1):
+    monkeypatch.setattr(foundry, "client", client)
     company, ds = foundry.setup()
     u = ds[0]["id"]
     foundry.catalog(u)

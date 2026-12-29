@@ -9,6 +9,7 @@ from core.governance import matching as m
 
 def fixture(edges=()):
     cat = Catalog.__new__(Catalog)
+    cat.lapsed = set()
     cat.rows = {}
     cat.events = {}
 
