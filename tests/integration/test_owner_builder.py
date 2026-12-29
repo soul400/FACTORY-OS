@@ -98,6 +98,49 @@ def step():
         return b.tick(db)
 
 
+def test_mandate_isolation_and_non_revival(monkeypatch):
+    d = setup(monkeypatch)
+    with SessionLocal() as db:
+        other = db.scalar(text("select id from virtual_companies where id<>:c and status='Active'"),
+                          dict(c=d["company_id"]))
+    assert other
+    a = mandate(d)
+    b_payload = dict(a, company_id=other)
+
+    def issue(payload):
+        return foundry.post(url + "/mandates", payload)
+
+    def live(grant):
+        with SessionLocal() as db:
+            return db.scalar(text("select mandate_live(cast(:m as uuid),'academy')"),
+                             dict(m=grant["id"]))
+
+    first = issue(a)
+    second = issue(b_payload)
+    assert live(first) and live(second)
+    assert {x["id"] for x in client.get(url).json()["mandates"] if x["live"]} == {
+        first["id"], second["id"]
+    }
+    replacement = issue(a)
+    assert not live(first) and live(replacement) and live(second)
+    revoked = issue(dict(a, mode="EnterpriseGovernance", scopes=[]))
+    assert not live(revoked) and not live(replacement) and live(second)
+    with SessionLocal() as db:
+        db.execute(text("select set_config('factory.owner',:a,true)"), dict(a=first["actor"]))
+        short = db.execute(text("""
+            insert into owner_mandates(actor,unit_id,company_id,risks,restrictions,mode,scopes,expires)
+            select actor,unit_id,company_id,risks,restrictions,mode,scopes,
+                   clock_timestamp()+interval '500 milliseconds' from owner_mandates
+            where id=cast(:m as uuid) returning id
+        """), dict(m=first["id"])).mappings().one()
+        db.commit()
+        db.execute(text("select pg_sleep(0.55)"))
+    assert not live(short) and not live(replacement) and live(second)
+    renewed = issue(a)
+    assert live(renewed) and live(second)
+    assert not any(map(live, [first, replacement, revoked, short]))
+
+
 def test_owner_authority_and_no_silent_activation(monkeypatch):
     d = setup(monkeypatch)
     assert not client.get(url).json()["mandates"]

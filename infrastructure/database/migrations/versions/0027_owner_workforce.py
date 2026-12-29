@@ -123,7 +123,7 @@ def upgrade():
       SELECT EXISTS(SELECT FROM owner_mandates x JOIN users u ON u.id=x.actor AND u.role='owner' AND u.is_active
         JOIN factory_units f ON f.id=x.unit_id AND NOT f.archived
         WHERE x.id=m AND x.mode='SoloOwnerGovernance' AND cap=ANY(x.scopes)
-        AND x.expires>clock_timestamp() AND NOT EXISTS(SELECT FROM owner_mandates y WHERE y.unit_id=x.unit_id AND y.seq>x.seq))
+        AND x.expires>clock_timestamp() AND NOT EXISTS(SELECT FROM owner_mandates y WHERE y.unit_id=x.unit_id AND y.company_id=x.company_id AND y.seq>x.seq))
     $$;
     CREATE FUNCTION solo_ok(who varchar,unit varchar,cap text) RETURNS boolean LANGUAGE sql STABLE AS $$
       SELECT EXISTS(SELECT FROM owner_mandates x WHERE x.id::text=current_setting('factory.mandate',true)

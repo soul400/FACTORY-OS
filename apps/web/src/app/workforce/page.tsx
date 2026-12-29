@@ -362,8 +362,8 @@ function Builder() {
               if (
                 confirm(
                   t(
-                    "سيحل القرار محل التفويض السابق للوحدة بأكملها. متابعة؟",
-                    "Replace the entire unit’s current mandate?",
+                    "سيحل القرار محل التفويض السابق للشركة والوحدة المحددتين فقط. متابعة؟",
+                    "Replace the mandate for this company and unit only?",
                   ),
                 )
               )

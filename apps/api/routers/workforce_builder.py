@@ -88,7 +88,7 @@ def index(user=Depends(actor), db=Depends(get_db)):
           and not exists(select from employee_revisions newer where newer.previous_id=r.id)"""
         ),
         mandates=rows(
-            """select distinct on(unit_id) *,expires>clock_timestamp() as live from owner_mandates where actor=:a order by unit_id,seq desc"""
+            """select *, expires>clock_timestamp() as live from (select distinct on(unit_id,company_id) * from owner_mandates order by unit_id,company_id,seq desc) latest where actor=:a"""
         ),
         bindings=rows(
             """select b.id,b.company_id,p.title as name,b.blueprint_id from mobility_bindings b join positions p on p.id=b.position_id
@@ -474,7 +474,7 @@ def decide(
                     text(
                         """select exists(select from owner_mandates where id::text=:m and unit_id=:u
               and company_id=:c and actor=:a and mode='SoloOwnerGovernance' and expires>clock_timestamp()
-              and not exists(select from owner_mandates later where later.unit_id=:u and later.seq>owner_mandates.seq))"""
+              and not exists(select from owner_mandates later where later.unit_id=:u and later.company_id=:c and later.seq>owner_mandates.seq))"""
                     ),
                     dict(m=p.mandate, u=plan.unit_id, c=plan.company_id, a=user),
                 ),
