@@ -202,6 +202,11 @@ def review(db, actor, value, payload):
         "Approved": ["Revoked"],
     }
     require(payload.decision in allowed.get(value.state, []), "Review state conflict")
+    if payload.decision in ("PendingReview","Approved") and value.kind=="Assessment":
+        from core.academy.professional import validate_assessment
+        from core.workforce.models import ProfessionalJob,JobRevision
+        job=db.get(JobRevision,db.get(BlueprintRevision,value.blueprint_revision_id).job_revision_id)
+        validate_assessment(value,db.get(AcademyRevision,value.framework_id).snapshot,db.get(ProfessionalJob,job.job_id).code,require)
     if payload.decision != "PendingReview":
         require(
             actor != value.created_by or exception_review(db, actor, value, "academy", payload.reason), "Independent reviewer required, including owner"
@@ -579,6 +584,9 @@ def rate(db, actor, evidence, payload):
     activity = db.get(AcademyActivity, evidence.activity_id)
     enrollment = db.get(AcademyEnrollment, activity.enrollment_id)
     if payload.source == "Human":
+        if activity.phase=="Final" and db.get(AcademyRevision,enrollment.assessment_id).code.startswith("pro-"):
+            from core.workforce.qualification import confirmed
+            require(confirmed(db,evidence,payload.score,actor),"Professional review required")
         authors = conflicts(db, enrollment)
         require(actor not in authors or exception_review(db, actor, evidence, "assessment", payload.reason), "Independent human evaluator required")
     value = AcademyRating(
@@ -658,6 +666,20 @@ def _compute_gaps(framework, tests, rows):
     return output
 
 
+def rated_rows(db,tests,rows):
+    if not any(t.get("professional_case") for t in tests.values()):
+        return rows
+    from core.workforce.qualification import confirmed
+    result=[]
+    for act,e in rows:
+        if act.phase=="Final" and tests[act.case_id].get("professional_case"):
+            rating=db.query(AcademyRating).filter_by(evidence_id=e.id,source="Human").first()
+            valid=rating and confirmed(db,e,rating.score,rating.created_by)
+            e=SimpleNamespace(score=rating.score if valid else None,passed=bool(valid and e.passed and rating.score>=tests[act.case_id]["pass_score"]))
+        result.append((act,e))
+    return result
+
+
 def gaps(db, enrollment):
     program = db.get(AcademyRevision, enrollment.program_id)
     framework = db.get(AcademyRevision, program.framework_id).snapshot
@@ -666,7 +688,7 @@ def gaps(db, enrollment):
         for c in db.get(AcademyRevision, enrollment.assessment_id).snapshot["tests"]
     }
     rows = results(db, enrollment)
-    return _compute_gaps(framework, tests, rows)
+    return _compute_gaps(framework, tests, rated_rows(db,tests,rows))
 
 
 def gaps_batch(db, enrollments, programs=None):
@@ -703,7 +725,7 @@ def gaps_batch(db, enrollments, programs=None):
         prog = program_map[e.program_id]
         framework = revs[prog.framework_id].snapshot
         tests = {c["id"]: c for c in revs[e.assessment_id].snapshot["tests"]}
-        out[e.id] = _compute_gaps(framework, tests, rows_by_enrollment[e.id])
+        out[e.id] = _compute_gaps(framework, tests, rated_rows(db,tests,rows_by_enrollment[e.id]))
     return out
 
 

@@ -17,6 +17,7 @@ from core.workforce.models import (
     EmployeeRevision,
     ManufacturedEmployee,
 )
+from core.academy import professional as pro
 from core.academy import service as academy, schemas as a
 from core.academy.models import AcademyRevision, AcademyEnrollment, AcademyCertificate
 from core.workforce.mandates import owner, record
@@ -42,6 +43,8 @@ class Demand(Strict):
     gpu_slots: int = Field(ge=1, le=16)
     autonomy: Literal["restricted", "supervised"]
     resume_revision: Word | None = None
+    requalify: bool = False
+    context: str = Field(default="", max_length=450)
 
 
 class Role(Strict):
@@ -154,6 +157,8 @@ def pin(db, actor, demand, role, policy):
         )
         if existing:
             assessment = db.get(AcademyRevision, existing.assessment_id)
+    if demand.requalify or (assessment and not assessment.code.startswith("pro-")):
+        assessment = None
     if assessment:
         academy.definition_live(db, assessment)
     return dict(
@@ -168,11 +173,55 @@ def pin(db, actor, demand, role, policy):
     )
 
 
+def capacity(db, d, ceiling):
+    from core.factory.models import FactoryPeriod
+    from core.factory.resources import active_executions
+    from infrastructure.database.models import utcnow
+    from sqlalchemy.dialects.postgresql import insert
+
+    month = utcnow().strftime("%Y-%m")
+    periods = []
+    for budget in (
+        db.query(FactoryBudget)
+        .filter(FactoryBudget.unit_id.in_(wf.factory.ancestors(db, d.unit_id)))
+        .order_by(FactoryBudget.unit_id)
+        .with_for_update()
+    ):
+        identity = budget.unit_id + ":" + month
+        db.execute(
+            insert(FactoryPeriod)
+            .values(
+                id=identity,
+                unit_id=budget.unit_id,
+                period=month,
+                consumed=0,
+                reserved=0,
+                tools=0,
+                active=0,
+            )
+            .on_conflict_do_nothing()
+        )
+        period = db.get(FactoryPeriod, identity, with_for_update=True)
+        check(
+            active_executions(db, budget.unit_id)
+            < min(budget.concurrency_limit, d.gpu_slots)
+            and period.consumed + period.reserved + ceiling <= budget.token_limit,
+            "Planner capacity exhausted",
+        )
+        periods.append(period)
+    return periods
+
+
 def preview(db, actor, d):
     owner(db, actor)
     policy = bounds(db, actor, d)
     used = 0
     technical = None
+    check(
+        not d.requalify or d.resume_revision,
+        "Choose a validated employee for requalification",
+    )
+    previous = []
     if d.resume_revision:
         rev = wf.row(db, EmployeeRevision, d.resume_revision, actor)
         emp = db.get(ManufacturedEmployee, rev.employee_id)
@@ -210,6 +259,13 @@ def preview(db, actor, d):
         br = wf.current_configuration(db, rev)
         jr = db.get(JobRevision, br.job_revision_id)
         job = db.get(ProfessionalJob, jr.job_id)
+        previous = [
+            x.id
+            for x in db.query(AcademyEnrollment)
+            .filter_by(employee_revision_id=rev.id)
+            .order_by(AcademyEnrollment.created_at)
+        ]
+        check(not d.requalify or previous, "No prior enrollment")
         role = Role(
             department=d.departments[0],
             family=db.get(JobFamily, job.family_id).code,
@@ -222,9 +278,11 @@ def preview(db, actor, d):
             competencies=jr.snapshot["competencies"]
             or jr.snapshot["future_b4_criteria"],
             requirements=jr.snapshot["level"],
-            training="Explain a supervised work example for " + job.code,
-            exam="Independently solve a new case for " + job.code,
-            criterion=job.code,
+            training="Explain the evidence, cost and escalation procedure for "
+            + jr.snapshot["name_en"],
+            exam="Resolve a capacity shortfall and defend the decision for "
+            + jr.snapshot["name_en"],
+            criterion="Justify feasible action, quantify constraints and escalate to the owner",
         )
         proposal = Proposal(roles=[role])
     else:
@@ -236,10 +294,6 @@ def preview(db, actor, d):
             ),
             dict(u=d.unit_id),
         ).all()
-        from core.factory.models import FactoryPeriod
-        from core.factory.resources import active_executions
-        from infrastructure.database.models import utcnow
-        from sqlalchemy.dialects.postgresql import insert
         from core.agents.budget import estimate_tokens
 
         check(
@@ -256,7 +310,9 @@ def preview(db, actor, d):
         )
         prompt = json.dumps(
             dict(
-                demand=d.model_dump(exclude={"company_id", "unit_id", "resume_revision"}),
+                demand=d.model_dump(
+                    exclude={"company_id", "unit_id", "resume_revision"}
+                ),
                 catalog=[list(row) for row in catalog],
             ),
             ensure_ascii=False,
@@ -269,36 +325,7 @@ def preview(db, actor, d):
         limit = min(4096, d.tokens // 2)
         ceiling = estimate_tokens(system + prompt + json.dumps(schema)) + limit
         check(ceiling <= d.tokens, "Planner request over budget")
-        month = utcnow().strftime("%Y-%m")
-        periods = []
-        for budget in (
-            db.query(FactoryBudget)
-            .filter(FactoryBudget.unit_id.in_(wf.factory.ancestors(db, d.unit_id)))
-            .order_by(FactoryBudget.unit_id)
-            .with_for_update()
-        ):
-            identity = budget.unit_id + ":" + month
-            db.execute(
-                insert(FactoryPeriod)
-                .values(
-                    id=identity,
-                    unit_id=budget.unit_id,
-                    period=month,
-                    consumed=0,
-                    reserved=0,
-                    tools=0,
-                    active=0,
-                )
-                .on_conflict_do_nothing()
-            )
-            period = db.get(FactoryPeriod, identity, with_for_update=True)
-            check(
-                active_executions(db, budget.unit_id)
-                < min(budget.concurrency_limit, d.gpu_slots)
-                and period.consumed + period.reserved + ceiling <= budget.token_limit,
-                "Planner capacity exhausted",
-            )
-            periods.append(period)
+        periods = capacity(db, d, ceiling)
         reply = ModelGateway().generate(
             provider="ollama",
             model=policy["model_name"],
@@ -357,17 +384,26 @@ def preview(db, actor, d):
                 else 8192
             )
         )
-        course_cap = 3 * 8192
+        check(
+            len(set(x.casefold() for x in role.competencies)) == len(role.competencies),
+            "Repeated competency",
+        )
+        n = len(role.competencies)
+        course_cap = (1 + 2 * n) * 8192 + n * pro.CAP
         if pins["program"]:
             course = db.get(AcademyRevision, pins["program"]).snapshot
             exam = db.get(AcademyRevision, pins["assessment"]).snapshot
             course_cap = (1 + len(course["exercises"]) + len(exam["tests"])) * course[
                 "task_token_cap"
             ]
+            if db.get(AcademyRevision, pins["assessment"]).code.startswith("pro-"):
+                course_cap += len(exam["tests"]) * pro.CAP
         estimate += role.count * (course_cap + technical_cap)
         rows.append(
             dict(
                 role=role.model_dump(),
+                previous=previous,
+                format=pro.VERSION,
                 pins=pins,
                 tools=[],
                 permissions=["Analyze"],
@@ -471,6 +507,18 @@ def approve(db, actor, identity, digest, reason):
             pin(db, actor, d, role, policy) == entry["pins"],
             "Library changed, preview again",
         )
+        if d.resume_revision and entry.get("format") == pro.VERSION:
+            db.get(EmployeeRevision, d.resume_revision, with_for_update=True)
+            check(
+                entry["previous"]
+                == [
+                    r.id
+                    for r in db.query(AcademyEnrollment)
+                    .filter_by(employee_revision_id=d.resume_revision)
+                    .order_by(AcademyEnrollment.created_at)
+                ],
+                "Enrollment changed; review a fresh preview",
+            )
         for _ in range(role.count):
             slot += 1
             state = dict(
@@ -625,7 +673,7 @@ def library(db, p, s, d):
         "Successful pinned technical validation required",
     )
     s["employee"] = rev.employee_id
-    code = "course-" + str(p.id)[:10] + "-" + wf.digest(role.blueprint)[:16]
+    code = "pro-" + str(p.id)[:10] + "-" + wf.digest(role.blueprint)[:16]
     for kind in ("Framework", "Program", "Assessment"):
         key = kind.lower()
         item = (
@@ -637,41 +685,43 @@ def library(db, p, s, d):
         )
         if not item:
 
-            def case(identity, prompt):
-                return a.Exercise(
-                    id=identity,
-                    prompt=prompt,
-                    objectives=role.responsibilities,
-                    expected_contains=[role.criterion],
+            remedy = ""
+            if d.requalify:
+                old = db.get(AcademyEnrollment, s["previous"][-1])
+                old_framework = db.get(
+                    AcademyRevision,
+                    db.get(AcademyRevision, old.program_id).framework_id,
                 )
-
+                missing = {x["code"] for x in academy.gaps(db, old) if not x["passed"]}
+                missed = [
+                    x["description"]
+                    for x in old_framework.snapshot["competencies"]
+                    if x["code"] in missing
+                ]
+                remedy = (
+                    "Corrective rehearsal: "
+                    + ", ".join(missed)
+                    + "; demonstrate the calculation and justify each decision."
+                )
+            course = pro.curriculum(
+                role,
+                len(s.get("previous", [])),
+                s.get("case_context") or d.context or (d.business + " · " + role.exam),
+                remedy,
+            )
             if key == "framework":
-                spec = dict(
-                    competencies=[
-                        a.Competency(
-                            code="skill-" + str(i),
-                            description=name,
-                            criterion=role.criterion,
-                            required_level=role.requirements,
-                            weight=1,
-                            tests=["final"],
-                        )
-                        for i, name in enumerate(role.competencies)
-                    ]
-                )
+                spec = dict(competencies=course["competencies"])
             elif key == "program":
                 spec = dict(
                     framework_id=pins["framework"],
-                    baseline=case(
-                        "baseline", "Describe your approach to " + role.name_en
-                    ),
-                    exercises=[case("practice", role.training)],
+                    baseline=course["baseline"],
+                    exercises=course["exercises"],
                 )
             else:
                 spec = dict(
                     framework_id=pins["framework"],
                     program_id=pins["program"],
-                    tests=[case("final", role.exam)],
+                    tests=course["tests"],
                 )
             item = academy.create_definition(
                 db,
@@ -686,6 +736,7 @@ def library(db, p, s, d):
                     task_token_cap=min(
                         8192, br.snapshot["limits"]["max_tokens_per_task"]
                     ),
+                    token_budget=max(100000, 8192 * (2 + 4 * len(role.competencies))),
                     **spec,
                 ),
             )
@@ -725,10 +776,31 @@ def library(db, p, s, d):
             score=e.score,
             passed=e.passed,
             digest=e.output_digest,
+            answer=(e.raw_output or {}).get("text", ""),
+            checks=e.checks,
+            attempt=x.attempt,
         )
         for x, e in rows
     ]
     s["gaps"] = academy.gaps(db, enrollment)
+    if item.code.startswith("pro-"):
+        s["course"] = dict(
+            training=db.get(AcademyRevision, pins["program"]).snapshot["exercises"],
+            tests=item.snapshot["tests"],
+        )
+        from core.workforce.qualification import assess
+
+        for activity, evidence in rows:
+            if (
+                activity.phase == "Final"
+                and not db.query(AcademyCertificate)
+                .filter_by(enrollment_id=enrollment.id)
+                .first()
+                and evidence.id not in s.get("evaluations", {})
+            ):
+                assess(db, p, s, d, activity, evidence, item)
+                return "EvidenceReview"
+
     program = db.get(AcademyRevision, pins["program"]).snapshot
     for phase, cases in (
         ("Baseline", [program["baseline"]]),
@@ -741,7 +813,10 @@ def library(db, p, s, d):
                 None,
             )
             if previous and (
-                previous.passed or phase == "Baseline" and previous.checks.get("usage")
+                previous.id in s.get("evaluations", {})
+                or previous.passed
+                or phase == "Baseline"
+                and previous.checks.get("usage")
             ):
                 continue
             check(not case["tool"], "Tool exercise requires advanced review")
@@ -757,6 +832,8 @@ def library(db, p, s, d):
             )
             s["tasks"].append(activity.task_id)
             return "Running"
+    if any(not result.get("approved") for result in s.get("evaluations", {}).values()):
+        return "Remediation"
     s["manifest"] = academy.eligible(db, enrollment)
     certificate = (
         db.query(AcademyCertificate).filter_by(enrollment_id=enrollment.id).first()
@@ -858,7 +935,7 @@ def tick(db):
             )
             if row.stage == "Running":
                 task = db.get(Task, s["tasks"][-1])
-                original["tokens"] = s["tokens"] = sum(
+                original["tokens"] = s["tokens"] = s.get("judge_tokens", 0) + sum(
                     (t.cumulative_prompt_tokens or 0)
                     + (t.cumulative_completion_tokens or 0)
                     for t in db.query(Task).filter(Task.id.in_(s["tasks"]))

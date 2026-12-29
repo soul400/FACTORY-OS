@@ -20,6 +20,7 @@ class Competency(Strict):
 
 
 class Exercise(Strict):
+    professional_case: dict | None = Field(default=None, exclude_if=lambda v: v is None)
     id: str = Field(pattern=r"^[a-z0-9_-]{2,80}$")
     prompt: str = Field(min_length=3, max_length=3000)
     objectives: Words = Field(min_length=1)

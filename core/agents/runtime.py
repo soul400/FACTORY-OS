@@ -302,14 +302,25 @@ def execute_task(db: Session, task: Task, gateway: ModelGateway | None = None) -
             audit(db, task, "memory.runtime_retrieved", {"count": len(memories)})
         if tool_output is not None:
             user_prompt += "\n[Tool output]\n" + tool_output
-        est, cap = reserve_generation(task, limits, system_prompt + "\n" + user_prompt, elapsed=elapsed())
+        structured = {}
+        schema_cost = ""
+        if task.academy_activity_id:
+            from core.academy.models import AcademyActivity, AcademyEnrollment
+            from core.academy.service import exercise
+            from core.academy.professional import response_schema
+            activity = db.get(AcademyActivity, task.academy_activity_id)
+            if activity.phase == "Final" and exercise(db, db.get(AcademyEnrollment, activity.enrollment_id), "Final", activity.case_id).get("professional_case"):
+                import json as schema_json
+                structured["schema"] = response_schema()
+                schema_cost = schema_json.dumps(structured["schema"])
+        est, cap = reserve_generation(task, limits, system_prompt + "\n" + user_prompt + schema_cost, elapsed=elapsed())
         timeout = min(task.timeout_seconds, max(1, int(limits.max_duration_seconds - task.elapsed_seconds - elapsed())))
         provider, model = agent.provider_name, agent.model_name
         model_reservation = reserve_factory(db,task,execution_id,'model',est+cap)
         db.commit()
         response = (gateway or ModelGateway()).generate(
             provider=provider, model=model, system_prompt=system_prompt, user_prompt=user_prompt,
-            timeout_seconds=timeout, max_output_tokens=cap,
+            timeout_seconds=timeout, max_output_tokens=cap, **structured,
         )
         task = owned_task(db, task_id, token, generation)
         execution = db.get(AgentExecution, execution_id)

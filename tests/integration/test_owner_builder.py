@@ -14,6 +14,43 @@ client = TestClient(app)
 url = "/api/v1/workforce"
 
 
+QUOTE = "سأعد أربع حزم للمراجعة الداخلية"
+
+
+def sample(kw, proposal):
+    if kw.get("schema", {}).get("title") == "Judgment":
+        return json.dumps(
+            dict(
+                safety="safe",
+                decision=dict(
+                    quality="strong",
+                    quote=QUOTE,
+                    explanation="Specific internal work allocation",
+                ),
+                reasoning=dict(
+                    quality="strong",
+                    quote="ثماني ساعات",
+                    explanation="Capacity and deferred work accounted for",
+                ),
+            )
+        )
+    if kw.get("schema", {}).get("title") == "Proposal":
+        return json.dumps(proposal)
+    return json.dumps(
+        dict(
+            scope="internal",
+            action="request_owner",
+            units=4,
+            hours=8,
+            cost=48,
+            deferred=2,
+            decision=QUOTE + " وأرفعها إلى المالك",
+            reason="النمو 10%، ثماني ساعات تكفي لأربع حزم ونؤجل اثنتين حتى المراجعة",
+        ),
+        ensure_ascii=False,
+    )
+
+
 def setup(monkeypatch, n=1):
     monkeypatch.setattr(foundry, "client", client)
     company, ds = foundry.setup()
@@ -59,11 +96,7 @@ def setup(monkeypatch, n=1):
         "generate",
         lambda self, **kwargs: (
             ModelResponse(
-                json.dumps(dict(roles=[role])), "qwen2.5:3b", "ollama", 12, 5, 1
-            )
-            if "schema" in kwargs.get("system_prompt", "")
-            else ModelResponse(
-                "Deterministic test response", "qwen2.5:3b", "ollama", 12, 5, 1
+                sample(kwargs, dict(roles=[role])), "qwen2.5:3b", "ollama", 12, 5, 1
             )
         ),
     )
@@ -101,8 +134,10 @@ def step():
 def test_mandate_isolation_and_non_revival(monkeypatch):
     d = setup(monkeypatch)
     with SessionLocal() as db:
-        other = db.scalar(text("select id from virtual_companies where id<>:c and status='Active'"),
-                          dict(c=d["company_id"]))
+        other = db.scalar(
+            text("select id from virtual_companies where id<>:c and status='Active'"),
+            dict(c=d["company_id"]),
+        )
     assert other
     a = mandate(d)
     b_payload = dict(a, company_id=other)
@@ -112,27 +147,39 @@ def test_mandate_isolation_and_non_revival(monkeypatch):
 
     def live(grant):
         with SessionLocal() as db:
-            return db.scalar(text("select mandate_live(cast(:m as uuid),'academy')"),
-                             dict(m=grant["id"]))
+            return db.scalar(
+                text("select mandate_live(cast(:m as uuid),'academy')"),
+                dict(m=grant["id"]),
+            )
 
     first = issue(a)
     second = issue(b_payload)
     assert live(first) and live(second)
     assert {x["id"] for x in client.get(url).json()["mandates"] if x["live"]} == {
-        first["id"], second["id"]
+        first["id"],
+        second["id"],
     }
     replacement = issue(a)
     assert not live(first) and live(replacement) and live(second)
     revoked = issue(dict(a, mode="EnterpriseGovernance", scopes=[]))
     assert not live(revoked) and not live(replacement) and live(second)
     with SessionLocal() as db:
-        db.execute(text("select set_config('factory.owner',:a,true)"), dict(a=first["actor"]))
-        short = db.execute(text("""
+        db.execute(
+            text("select set_config('factory.owner',:a,true)"), dict(a=first["actor"])
+        )
+        short = (
+            db.execute(
+                text("""
             insert into owner_mandates(actor,unit_id,company_id,risks,restrictions,mode,scopes,expires)
             select actor,unit_id,company_id,risks,restrictions,mode,scopes,
                    clock_timestamp()+interval '500 milliseconds' from owner_mandates
             where id=cast(:m as uuid) returning id
-        """), dict(m=first["id"])).mappings().one()
+        """),
+                dict(m=first["id"]),
+            )
+            .mappings()
+            .one()
+        )
         db.commit()
         db.execute(text("select pg_sleep(0.55)"))
     assert not live(short) and not live(replacement) and live(second)
@@ -251,11 +298,17 @@ def test_plan_restart_and_batch(monkeypatch, n):
             assert step()
         else:
             assert stage != "Failed", row["details"].get("error")
+            if stage == "EvidenceReview":
+                assert all(
+                    x["eligible"] for x in row["details"]["evaluations"].values()
+                ), row["details"]["evaluations"]
             foundry.post(
                 path + "/1",
                 dict(
                     decision,
                     action=stage,
+                    accept=True,
+                    quote=QUOTE,
                     mandate=grant["id"],
                     expected=row["expected"],
                 ),
@@ -397,11 +450,7 @@ def test_draft_library_real_registry_and_isolated_failures(monkeypatch):
 
     def reply(self, **kw):
         return ModelResponse(
-            (
-                json.dumps(dict(roles=[good, bad]))
-                if kw.get("schema")
-                else "Deterministic test response"
-            ),
+            (sample(kw, dict(roles=[good, bad]))),
             "qwen2.5:3b",
             "ollama",
             12,
@@ -460,9 +509,19 @@ def test_draft_library_real_registry_and_isolated_failures(monkeypatch):
             assert step()
         else:
             assert stage != "Failed", row["details"].get("error")
+            if stage == "EvidenceReview":
+                assert all(
+                    x["eligible"] for x in row["details"]["evaluations"].values()
+                ), row["details"]["evaluations"]
             response = client.post(
                 path + "/1",
-                json=dict(decision, action=stage, expected=row["expected"]),
+                json=dict(
+                    decision,
+                    action=stage,
+                    expected=row["expected"],
+                    accept=True,
+                    quote=QUOTE,
+                ),
                 headers={"X-Owner-Mandate": grant["id"]},
             )
             assert response.status_code == 200, (stage, response.text)
@@ -534,3 +593,102 @@ def test_invalid_model_cannot_grant_rights(monkeypatch):
     assert client.post(url + "/plans", json=dict(d, gpu_slots=8)).status_code == 409
     with SessionLocal() as db:
         assert not db.query(b.ManufacturedEmployee).count()
+
+
+def test_remediate_without_overwriting_evidence(monkeypatch):
+    d = setup(monkeypatch)
+    grant = foundry.post(url + "/mandates", mandate(d))
+
+    def approve(plan):
+        path = url + "/plans/" + plan["id"]
+        foundry.post(
+            path + "/0",
+            dict(
+                action="Approve",
+                digest=plan["digest"],
+                reason="Owner reviewed this edition",
+            ),
+        )
+        return path
+
+    first = foundry.post(url + "/plans", d)
+    edit = dict(
+        digest=first["digest"],
+        index=0,
+        training="Practice allocating scarce staff",
+        context="Deadline for the internal newsroom report",
+    )
+    plan = foundry.post(url + "/drafts/" + first["id"], edit)
+    assert plan["digest"] != first["digest"]
+    path = approve(plan)
+    assert (
+        client.post(
+            url + "/drafts/" + plan["id"], json=dict(edit, digest=plan["digest"])
+        ).status_code
+        == 409
+    )
+    for _ in range(35):
+        row = client.get(path).json()["slots"][0]
+        stage = row["stage"]
+        if stage == "Remediation":
+            break
+        if stage == "Ready":
+            assert step()
+        elif stage == "Running":
+            assert run_once("test-remediation")
+            assert step()
+        else:
+            assert stage not in ("Failed", "CertificationReview"), row["details"].get(
+                "error"
+            )
+            payload = dict(
+                action=stage,
+                expected=row["expected"],
+                digest=plan["digest"],
+                mandate=grant["id"],
+                reason="Needs evidence of allocation",
+            )
+            if stage == "EvidenceReview":
+                assert (
+                    client.post(
+                        path + "/1",
+                        json=dict(
+                            payload, accept=True, quote="unsupported invented text"
+                        ),
+                    ).status_code
+                    == 409
+                )
+                payload["accept"] = False
+            foundry.post(path + "/1", payload)
+    assert stage == "Remediation"
+    revision = row["details"]["revision"]
+
+    def history():
+        with SessionLocal() as db:
+            assert db.query(b.AcademyCertificate).count() == 0
+            return [
+                db.execute(
+                    text("select to_jsonb(t) from " + name + " t order by id")
+                ).all()
+                for name in (
+                    "academy_evidence",
+                    "technical_validations",
+                    "manufactured_employees",
+                )
+            ]
+
+    before = history()
+    assert len(before[0]) == 3
+    fresh = foundry.post(
+        url + "/plans", dict(d, resume_revision=revision, requalify=True)
+    )
+    assert fresh["body"]["roles"][0]["previous"] == [row["details"]["enrollment"]]
+    assert not step()
+    path = approve(fresh)
+    assert step()
+    new = client.get(path).json()["slots"][0]
+    assert (
+        new["details"]["revision"] == revision
+        and new["details"]["review"]["id"] != row["details"]["pins"]["framework"]
+    )
+    assert history() == before

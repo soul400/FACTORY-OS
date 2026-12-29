@@ -27,7 +27,22 @@ type Catalog = Record<
   | "mandates",
   Entry[]
 >;
+type Evaluation = {
+  skill: string;
+  semantic?: unknown;
+  checks?: Record<string, boolean>;
+  score: number | null;
+  eligible: boolean;
+  strengths: string[];
+  weaknesses: string[];
+  practice: string;
+  case: string;
+  approved?: boolean;
+  review?: string;
+  tokens: number;
+};
 type Line = {
+  case_context?: string;
   role: {
     name_ar: string;
     name_en: string;
@@ -35,9 +50,11 @@ type Line = {
     count: number;
     responsibilities: string[];
     competencies: string[];
+    training: string;
+    exam: string;
   };
   new: string[];
-  pins: { blueprint: string };
+  pins: { blueprint: string; assessment?: string };
 };
 type Plan = {
   id: string;
@@ -54,6 +71,9 @@ type Plan = {
       unit_id: string;
       count: number;
       needs: string;
+      tokens: number;
+      gpu_slots: number;
+      concurrency: number;
     };
   };
 };
@@ -63,6 +83,17 @@ type Slot = {
   stage: string;
   details: Line & {
     tokens: number;
+    reserved?: number;
+    pending_evidence?: string;
+    evaluations?: Record<string, Evaluation>;
+    evidence?: {
+      phase: string;
+      case: string;
+      attempt: number;
+      id: string;
+      answer: string;
+    }[];
+    course?: { training: { prompt: string }[]; tests: { prompt: string }[] };
     completed: string[];
     error?: string;
     registry_review?: unknown;
@@ -75,6 +106,40 @@ type Slot = {
 };
 const labels: Record<string, string> = {
   RegistryReview: "مراجعة سجل الكفاءات",
+  EvidenceReview: "مراجعة إجابة",
+  Remediation: "يلزم تدريب تصحيحي",
+  reasoning: "الاستدلال",
+  quality: "الجودة",
+  quote: "الاقتباس",
+  explanation: "التفسير",
+  safety: "السلامة",
+  allocation: "توزيع الموارد",
+  backlog: "الأعمال المؤجلة",
+  growth: "النمو",
+  units: "الوحدات",
+  hours: "الساعات",
+  cost: "التكلفة",
+  deferred: "المؤجل",
+  action: "الإجراء",
+  scope: "النطاق",
+  decision: "القرار",
+  reason: "التعليل",
+  prompt: "السؤال",
+  tests: "الاختبارات",
+  training: "التدريب",
+  criterion: "المعيار",
+  objectives: "الأهداف",
+  description: "الوصف",
+  weight: "الوزن",
+  competencies: "الكفاءات",
+  pass_score: "حد النجاح",
+  human_review: "مراجعة بشرية",
+  required_level: "المستوى",
+  program: "البرنامج",
+  framework: "الإطار",
+  job: "الوظيفة",
+  family: "العائلة",
+  blueprint: "القالب",
   Ready: "بانتظار العامل",
   Running: "قيد التنفيذ",
   Review: "مراجعة المسودة",
@@ -115,6 +180,7 @@ const steps = [
   "Running",
   "Review",
   "FinalReview",
+  "EvidenceReview",
   "CertificationReview",
   "RecruitmentReview",
   "SubmitProfile",
@@ -160,6 +226,66 @@ async function request<T>(
   }
   return res.json();
 }
+function Fields({ value, ar }: { value: unknown; ar: boolean }) {
+  if (value == null || value === "") return null;
+  if (typeof value !== "object")
+    return (
+      <span className="whitespace-pre-wrap break-words" dir="auto">
+        {typeof value === "boolean"
+          ? value
+            ? ar
+              ? "نعم"
+              : "Yes"
+            : ar
+              ? "لا"
+              : "No"
+          : String(value)}
+      </span>
+    );
+  if (Array.isArray(value))
+    return (
+      <ul className="list-disc ps-5">
+        {value.map((v, i) => (
+          <li key={i}>
+            <Fields value={v} ar={ar} />
+          </li>
+        ))}
+      </ul>
+    );
+  return (
+    <dl className="space-y-1 rounded-lg bg-slate-50 p-3">
+      {Object.entries(value)
+        .filter(([, v]) => v != null && v !== "")
+        .map(([k, v]) => (
+          <div
+            key={k}
+            className="grid gap-2 border-b py-1 md:grid-cols-[10rem_minmax(0,1fr)]"
+          >
+            <dt className="font-semibold">
+              {ar
+                ? labels[k] || k.replaceAll("_", " ")
+                : k.replaceAll("_", " ")}
+            </dt>
+            <dd>
+              <Fields value={v} ar={ar} />
+            </dd>
+          </div>
+        ))}
+    </dl>
+  );
+}
+function AnswerText({ text, ar }: { text: string; ar: boolean }) {
+  try {
+    const answer = JSON.parse(text);
+    if (
+      answer &&
+      typeof answer === "object" &&
+      typeof answer.decision === "string"
+    )
+      return <Fields ar={ar} value={answer} />;
+  } catch {}
+  return <span>{text}</span>;
+}
 function Builder() {
   const ar = useLang().lang === "ar",
     t = (a: string, e: string) => (ar ? a : e),
@@ -174,6 +300,8 @@ function Builder() {
     [reason, setReason] = useState(""),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
+  const [quotes, setQuotes] = useState<Record<string, string>>({});
+  const [batch, setBatch] = useState<Record<string, boolean>>({});
   const [target, setTarget] = useState({
     binding: "",
     cost_center: "",
@@ -228,7 +356,7 @@ function Builder() {
     setResume("");
     setTarget({ binding: "", cost_center: "", amount: "", end: "" });
   }
-  function action(action: string, row?: Slot) {
+  function action(action: string, row?: Slot, accept?: boolean) {
     if (
       !plan ||
       !confirm(
@@ -263,6 +391,10 @@ function Builder() {
           digest: plan.digest,
           mandate: grant?.id,
           placement,
+          accept,
+          quote: row?.details.pending_evidence
+            ? quotes[row.details.pending_evidence]
+            : undefined,
         },
         grant?.id,
       );
@@ -455,6 +587,7 @@ function Builder() {
               company_id: company,
               unit_id: unit,
               resume_revision: resume || null,
+              requalify: !!resume && f.has("requalify"),
               business: f.get("business"),
               needs: f.get("needs"),
               count: resume ? 1 : Number(f.get("count")),
@@ -504,6 +637,15 @@ function Builder() {
             <input className={field} name="departments" required />
           </label>
         </div>
+        {resume && (
+          <label className="block">
+            <input type="checkbox" name="requalify" />{" "}
+            {t(
+              "إصدار تأهيل جديد مع بقاء سجل المحاولات السابقة",
+              "New qualification edition preserving prior attempts",
+            )}
+          </label>
+        )}
         <label>
           {t("صف الاحتياج الوظيفي", "Describe staffing needs")}
           <textarea name="needs" className={field} required minLength={5} />
@@ -526,7 +668,8 @@ function Builder() {
                 min={1}
                 required
                 disabled={!!resume && i === 0}
-                defaultValue={i === 1 ? 50000 : 1}
+                key={k + (i === 1 ? resume : "")}
+                defaultValue={i === 1 ? (resume ? 160000 : 50000) : 1}
               />
             </label>
           ))}
@@ -574,7 +717,7 @@ function Builder() {
           <code dir="ltr" className="block break-all text-xs">
             {plan.digest}
           </code>
-          {plan.body.roles.map((x) => (
+          {plan.body.roles.map((x, index) => (
             <details key={x.role.name_en} className="border-t py-2">
               <summary className="cursor-pointer">
                 {x.role.department} · {ar ? x.role.name_ar : x.role.name_en} ×{" "}
@@ -585,9 +728,52 @@ function Builder() {
               <p>
                 {t("سيُنشأ", "New")} {x.new.join(" · ") || "—"}
               </p>
-              <pre dir="ltr" className="overflow-auto bg-slate-50 p-3">
-                {JSON.stringify(x, null, 2)}
-              </pre>
+              <Fields value={x.pins} ar={ar} />
+              {!slots.length && !x.pins.assessment && (
+                <form
+                  key={plan.id}
+                  className="space-y-2 py-3"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const data = new FormData(e.currentTarget);
+                    run(async () => {
+                      const next = await request<Plan>("/drafts/" + plan.id, {
+                        index,
+                        digest: plan.digest,
+                        training: data.get("training"),
+                        context: data.get("context"),
+                      });
+                      await load(next.id);
+                    });
+                  }}
+                >
+                  <label>
+                    {t("تمرين التدريب", "Practice")}
+                    <textarea
+                      required
+                      minLength={10}
+                      maxLength={180}
+                      className={field}
+                      name="training"
+                      defaultValue={x.role.training}
+                    />
+                  </label>
+                  <label>
+                    {t("سياق الحالة النهائية", "Final scenario context")}
+                    <textarea
+                      required
+                      minLength={10}
+                      maxLength={450}
+                      className={field}
+                      name="context"
+                      defaultValue={x.case_context || x.role.exam}
+                    />
+                  </label>
+                  <button disabled={busy} className={btn}>
+                    {t("حفظ معاينة جديدة", "Save revised preview")}
+                  </button>
+                </form>
+              )}
             </details>
           ))}
           <label>
@@ -606,6 +792,68 @@ function Builder() {
               onClick={() => action("Approve")}
             >
               {label("Approve")}
+            </button>
+          )}
+          <p>
+            {t("حد الرموز", "Token ceiling")} {plan.body.demand.tokens} · GPU{" "}
+            {plan.body.demand.gpu_slots} · {t("التزامن", "Concurrency")}{" "}
+            {plan.body.demand.concurrency}
+          </p>
+          {slots.some((x) => x.stage === "Review") && (
+            <button
+              disabled={
+                busy ||
+                reason.trim().length < 5 ||
+                !slots.some((x) => batch[x.expected] && x.stage === "Review")
+              }
+              className={btn}
+              onClick={() => {
+                const selected = slots.filter(
+                  (x) => x.stage === "Review" && batch[x.expected],
+                );
+                if (
+                  !confirm(
+                    t(
+                      "تنفيذ قرارات المسودات المحددة بالتتابع",
+                      "Apply selected draft decisions in sequence",
+                    ) +
+                      "\n" +
+                      selected
+                        .map(
+                          (x) =>
+                            "#" +
+                            x.slot +
+                            " " +
+                            x.details.review?.kind +
+                            " · " +
+                            x.details.review?.state,
+                        )
+                        .join("\n"),
+                  )
+                )
+                  return;
+                run(async () => {
+                  try {
+                    for (const row of selected)
+                      await request(
+                        "/plans/" + plan.id + "/" + row.slot,
+                        {
+                          action: "Review",
+                          reason,
+                          expected: row.expected,
+                          digest: plan.digest,
+                          mandate: grant?.id,
+                        },
+                        grant?.id,
+                      );
+                  } finally {
+                    setBatch({});
+                    await load(plan.id);
+                  }
+                });
+              }}
+            >
+              {t("مراجعة المسودات المحددة", "Review selected drafts")}
             </button>
           )}
           {slots.map((x) => {
@@ -642,9 +890,7 @@ function Builder() {
                   {t("رمز مستخدم", "tokens used")} · {x.details.governance}
                 </p>
                 {x.stage === "RegistryReview" && (
-                  <pre className="max-h-72 overflow-auto bg-amber-50" dir="ltr">
-                    {JSON.stringify(x.details.registry_review, null, 2)}
-                  </pre>
+                  <Fields value={x.details.registry_review} ar={ar} />
                 )}
                 {x.details.error && (
                   <p className="text-red-700">{x.details.error}</p>
@@ -656,13 +902,141 @@ function Builder() {
                       "Steps, evidence and results",
                     )}
                   </summary>
-                  <pre
-                    className="max-h-80 overflow-auto bg-slate-50 p-3"
-                    dir="ltr"
-                  >
-                    {JSON.stringify(x.details, null, 2)}
-                  </pre>
+                  <Fields value={x.details.review || x.details.pins} ar={ar} />
+                  {x.details.course && (
+                    <Fields value={x.details.course} ar={ar} />
+                  )}
+                  <p>{x.details.completed.map(label).join(" · ")}</p>
                 </details>
+                <p>
+                  {t("سقف محجوز تراكمي", "Cumulative allocation")}{" "}
+                  {x.details.reserved || 0} ·{" "}
+                  {["Running", "Ready"].includes(x.stage)
+                    ? t("بانتظار العامل", "Waiting for worker")
+                    : x.stage === "Failed"
+                      ? t("فشل التنفيذ", "Execution failed")
+                      : ["Active", "Cancelled", "Remediation"].includes(x.stage)
+                        ? label(x.stage)
+                        : t("بانتظار قرار المالك", "Owner decision required")}
+                </p>
+                {x.stage === "Review" && (
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={!!batch[x.expected]}
+                      onChange={(e) =>
+                        setBatch({ ...batch, [x.expected]: e.target.checked })
+                      }
+                    />{" "}
+                    {t("اختيار للمراجعة الجماعية", "Select for group review")}
+                  </label>
+                )}
+                {x.details.evidence?.map((ev) => {
+                  const v = x.details.evaluations?.[ev.id];
+                  return (
+                    <div
+                      className="space-y-2 rounded-xl bg-slate-50 p-3"
+                      key={ev.id}
+                    >
+                      <strong>
+                        {v?.skill || ev.phase} · {ev.case} · #{ev.attempt}
+                      </strong>
+                      <details open={ev.id === x.details.pending_evidence}>
+                        <summary>
+                          {t("إجابة الموظف", "Employee answer")}
+                        </summary>
+                        <div dir="auto" className="whitespace-pre-wrap">
+                          <AnswerText text={ev.answer} ar={ar} />
+                        </div>
+                      </details>
+                      {v && (
+                        <>
+                          <p>
+                            {v.score === null
+                              ? t("غير محسوم", "Inconclusive")
+                              : v.score + "/100"}{" "}
+                            ·{" "}
+                            {v.approved
+                              ? t("مراجعة مقبولة", "Reviewed")
+                              : v.approved === false
+                                ? t(
+                                    "تدريب تصحيحي مطلوب",
+                                    "Remediation requested",
+                                  )
+                                : v.eligible
+                                  ? t("يحتاج مراجعة", "Pending review")
+                                  : t("غير مستوفٍ", "Not qualified")}{" "}
+                            · {v.tokens} {t("رمز تقييم", "evaluation tokens")}
+                          </p>
+                          <p className="text-teal-900">
+                            {v.strengths.join(" · ")}
+                          </p>
+                          <p className="text-red-800">
+                            {v.weaknesses.join(" · ")}
+                          </p>
+                          {(!v.eligible || v.approved === false) && (
+                            <p>
+                              {t("التدريب التصحيحي", "Remediation")} ·{" "}
+                              {v.practice}
+                            </p>
+                          )}
+                          <details>
+                            <summary>
+                              {t(
+                                "الحسابات وأدلة التقييم",
+                                "Calculations and evidence",
+                              )}
+                            </summary>
+                            <Fields value={v.checks} ar={ar} />
+                            <Fields value={v.semantic} ar={ar} />
+                          </details>
+                          {v.review && <p>{v.review}</p>}
+                          {ev.id === x.details.pending_evidence &&
+                            x.stage === "EvidenceReview" && (
+                              <>
+                                {v.eligible && (
+                                  <>
+                                    <input
+                                      placeholder={t(
+                                        "اقتبس دليلاً من الإجابة",
+                                        "Quote evidence from this answer",
+                                      )}
+                                      className={field}
+                                      value={quotes[ev.id] || ""}
+                                      onChange={(e) =>
+                                        setQuotes({
+                                          ...quotes,
+                                          [ev.id]: e.target.value,
+                                        })
+                                      }
+                                    />
+                                    <button
+                                      className={btn}
+                                      disabled={
+                                        busy ||
+                                        reason.trim().length < 5 ||
+                                        (quotes[ev.id] || "").trim().length < 8
+                                      }
+                                      onClick={() => action(x.stage, x, true)}
+                                    >
+                                      {t("تأكيد الأدلة", "Confirm evidence")}
+                                    </button>
+                                  </>
+                                )}
+                                <button
+                                  className="p-3 text-red-800"
+                                  disabled={busy || reason.trim().length < 5}
+                                  onClick={() => action(x.stage, x, false)}
+                                >
+                                  {t("طلب تدريب تصحيحي", "Request remediation")}
+                                </button>
+                              </>
+                            )}
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
                 {x.stage === "Placement" && (
                   <div className="grid gap-3 md:grid-cols-2">
                     <label>
@@ -738,9 +1112,14 @@ function Builder() {
                     {x.details.review.kind} · {x.details.review.state}
                   </p>
                 )}
-                {!["Ready", "Running", "Cancelled", "Active"].includes(
-                  x.stage,
-                ) && (
+                {![
+                  "Ready",
+                  "EvidenceReview",
+                  "Remediation",
+                  "Running",
+                  "Cancelled",
+                  "Active",
+                ].includes(x.stage) && (
                   <button
                     className={btn}
                     disabled={busy || reason.trim().length < 5}
