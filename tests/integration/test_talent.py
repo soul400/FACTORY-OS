@@ -307,7 +307,7 @@ def test_talent_migration_and_interrupted_upgrade():
         event.remove(Engine, "after_cursor_execute", interrupt)
     assert snapshot() == old
     command.upgrade(cfg, "head")
-    assert snapshot() == (old | {"mobility_bindings": []}) and not client.get(url).json()["items"]
+    assert snapshot() == (old | {"mobility_bindings": [], "owner_mandates": [], "workforce_records": [], "workforce_queue": [], "initial_factory_placements": []}) and not client.get(url).json()["items"]
     create(url, body)
     with pytest.raises(RuntimeError, match="Refusing downgrade"):
         command.downgrade(cfg, "0014_competency_governance")

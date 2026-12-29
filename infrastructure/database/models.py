@@ -715,6 +715,7 @@ class PlacementRequest(Base):
     company_id: Mapped[str] = mapped_column(String(64), ForeignKey("virtual_companies.id"), index=True)
     unit_id: Mapped[str] = mapped_column(String(64), index=True)
     mobility_request_id: Mapped[str | None] = mapped_column(String(64), unique=True)
+    initial_factory_id: Mapped[str | None] = mapped_column(String(64), unique=True)
     recruitment_request_id: Mapped[str | None] = mapped_column(String(64), index=True)
     candidate_employee_id: Mapped[str] = mapped_column(String(64), index=True)
     candidate_revision_id: Mapped[str] = mapped_column(String(64), index=True)

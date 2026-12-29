@@ -139,6 +139,7 @@ class AcademyRating(Scoped):
 
 
 class AcademyCertificate(Scoped):
+    owner_mandate: Mapped[str | None] = mapped_column(String(36))
     __tablename__ = "academy_certificates"
     __table_args__ = scoped(
         ForeignKeyConstraint(

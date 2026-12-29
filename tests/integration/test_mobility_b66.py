@@ -25,7 +25,7 @@ from infrastructure.database.session import SessionLocal
 from test_governance_registry import isolated_clients  # noqa: F401
 
 
-def _setup_two_companies_and_employee(username: str, **options):
+def _setup_two_companies_and_employee(username: str, *, initial_only=False, **options):
     from core.auth.service import bootstrap, hash_password
     from test_recruitment import act, complete, prepared, client as rec_client
     from test_workforce_foundry import client as b3_client
@@ -55,19 +55,21 @@ def _setup_two_companies_and_employee(username: str, **options):
         comp_a_id, unit_a_id = tr_row[0], tr_row[1]
         emp_id, rev_id = tm_row[0], tm_row[1]
 
-        db.execute(text("UPDATE company_assignments SET ended_at = now() WHERE company_id = :cid AND ended_at IS NULL"), {"cid": comp_a_id})
-        cc_a = placement_service.create_cost_center(db, company_id=comp_a_id, code="CC-MOB-A", name="Mob A", allocated_budget=Decimal("1000.00"))
-        req_a = placement_service.request_placement(
-            db, company_id=comp_a_id, unit_id=unit_a_id, recruitment_request_id=rec_id,
-            candidate_employee_id=emp_id, candidate_revision_id=rev_id, cost_center_id=cc_a.id,
-            requested_by="mob-req-a", start_at=now, end_at=now + timedelta(days=30), reserved_amount=Decimal("200.00"),
-        )
-        _, ag_a = placement_service.authorize_placement(
-            db, placement_request_id=req_a.id, company_id=comp_a_id, reviewer_id="mob-rev-a", decision="Approved"
-        )
-        ag_a = lifecycle.activate_placement(
-            db, placement_agreement_id=ag_a.id, company_id=comp_a_id, requested_by="mob-req-a", approved_by="mob-app-a"
-        )
+        ag_a = None
+        if not initial_only:
+            db.execute(text("UPDATE company_assignments SET ended_at = now() WHERE company_id = :cid AND ended_at IS NULL"), {"cid": comp_a_id})
+            cc_a = placement_service.create_cost_center(db, company_id=comp_a_id, code="CC-MOB-A", name="Mob A", allocated_budget=Decimal("1000.00"))
+            req_a = placement_service.request_placement(
+                db, company_id=comp_a_id, unit_id=unit_a_id, recruitment_request_id=rec_id,
+                candidate_employee_id=emp_id, candidate_revision_id=rev_id, cost_center_id=cc_a.id,
+                requested_by="mob-req-a", start_at=now, end_at=now + timedelta(days=30), reserved_amount=Decimal("200.00"),
+            )
+            _, ag_a = placement_service.authorize_placement(
+                db, placement_request_id=req_a.id, company_id=comp_a_id, reviewer_id="mob-rev-a", decision="Approved"
+            )
+            ag_a = lifecycle.activate_placement(
+                db, placement_agreement_id=ag_a.id, company_id=comp_a_id, requested_by="mob-req-a", approved_by="mob-app-a"
+            )
 
         org_b = Organization(name=f"Dest Org {username}")
         db.add(org_b)
@@ -103,8 +105,8 @@ def _setup_two_companies_and_employee(username: str, **options):
             "position": position.id, "env": env, "binding": binding, "cert": env["cert"],
             "comp_a_id": comp_a_id,
             "unit_a_id": unit_a_id,
-            "assign_a_id": ag_a.assignment_id,
-            "ag_a_id": ag_a.id,
+            "assign_a_id": ag_a.assignment_id if ag_a else None,
+            "ag_a_id": ag_a.id if ag_a else None,
             "comp_b_id": comp_b.id,
             "unit_b_id": unit_b_id,
             "cc_b_id": cc_b.id,
@@ -814,7 +816,7 @@ def test_binding_migration_preservation_and_refusal(isolated_clients):
     with pytest.raises(DBAPIError, match="Cannot discard audited"):
         command.downgrade(config, "0025_b6_6_extension_gov")
     with SessionLocal() as db:
-        assert db.scalar(text("select version_num from alembic_version")) == "0026_position_requirements"
+        assert db.scalar(text("select version_num from alembic_version")) == "0027_owner_workforce"
         assert db.scalar(text("select position_id from mobility_bindings where id=:id"),
                          {"id": ctx["binding"]}) == ctx["position"]
         with pytest.raises(DBAPIError, match="Immutable mobility binding"):

@@ -18,7 +18,10 @@ def actor(request):
 
 
 def data(value):
-    return {c.name: getattr(value, c.name) for c in value.__table__.columns}
+    result = {c.name: getattr(value, c.name) for c in value.__table__.columns}
+    if isinstance(value, AcademyCertificate):
+        result["governance_mode"] = "SoloOwnerGovernance" if value.owner_mandate else "EnterpriseGovernance"
+    return result
 
 
 def allowed(db, user, cap, unit):
@@ -138,6 +141,7 @@ def review(
     identity: str, payload: DefinitionReview, request: Request, db=Depends(get_db)
 ):
     value = s.get(db, actor(request), AcademyRevision, identity, lock=True)
+    db.info["owner_mandate"] = request.headers.get("X-Owner-Mandate")
     s.review(db, actor(request), value, payload)
     db.commit()
     return definition_view(db, actor(request), value)
@@ -173,6 +177,7 @@ def progress(identity: str, request: Request, db=Depends(get_db)):
 @router.post("/enrollments/{identity}/activities", status_code=201)
 def start(identity: str, payload: Start, request: Request, db=Depends(get_db)):
     value = s.get(db, actor(request), AcademyEnrollment, identity, lock=True)
+    db.info["owner_mandate"] = request.headers.get("X-Owner-Mandate")
     activity = s.start(db, actor(request), value, payload)
     db.commit()
     return data(activity)
@@ -233,6 +238,7 @@ def evidence(identity: str, request: Request, db=Depends(get_db)):
 @router.post("/evidence/{identity}/ratings", status_code=201)
 def rating(identity: str, payload: Rating, request: Request, db=Depends(get_db)):
     value = s.get(db, actor(request), AcademyEvidence, identity)
+    db.info["owner_mandate"] = request.headers.get("X-Owner-Mandate")
     rating = s.rate(db, actor(request), value, payload)
     db.commit()
     return data(rating)
@@ -288,6 +294,7 @@ def certificates(
 @router.post("/enrollments/{identity}/certify", status_code=201)
 def certify(identity: str, payload: Certify, request: Request, db=Depends(get_db)):
     enrollment = s.get(db, actor(request), AcademyEnrollment, identity, lock=True)
+    db.info["owner_mandate"] = request.headers.get("X-Owner-Mandate")
     certificate = s.certify(db, actor(request), enrollment, payload)
     db.commit()
     return data(certificate) | dict(

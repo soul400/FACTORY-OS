@@ -30,6 +30,7 @@ export function useLang() {
 }
 
 const NAV_ITEMS = [
+  { href: "/workforce", ar: "بناء القوى العاملة", en: "Workforce Builder", icon: Award },
   { href: "/factory-hq", ar: "مقر المصنع", en: "Factory HQ", icon: Building2 },
   { href: "/", ar: "مركز القيادة", en: "Command Center", icon: LayoutDashboard },
   { href: "/agents", ar: "الوكلاء الرقميون", en: "Digital Agents", icon: Bot },

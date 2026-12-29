@@ -146,6 +146,9 @@ class Catalog:
             select(Decision).filter_by(unit_id=unit).order_by(Decision.seq)
         ):
             self.events.setdefault(e.revision_id, []).append(e)
+        self.lapsed = set(db.scalars(text("""select body->>'subject' from workforce_records
+          where unit_id=:u and kind='SoloOwnerGovernance' and body->>'scope'='registry'
+          and not mandate_live((body->>'mandate')::uuid,'registry')"""),dict(u=unit)))
         self.keys = {}
         for r in self.rows.values():
             self.keys.setdefault((r.kind, r.scope_key), []).append(r)
@@ -156,7 +159,7 @@ class Catalog:
 
     def active(self, key, kind):
         r = self.rows.get(key)
-        if not r or r.kind != kind or self.state(r) != "Approved":
+        if not r or r.kind != kind or self.state(r) != "Approved" or key in self.lapsed:
             return None
         now = utcnow()
         if r.effective > now or r.expires and r.expires <= now:

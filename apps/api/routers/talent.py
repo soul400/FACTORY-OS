@@ -74,7 +74,8 @@ def save(db, unit, actor, action, identity, sql, values):
     try:
         db.execute(text(sql), values)
         factory.audit(db, "talent." + action, actor, unit, {"revision": identity})
-        db.commit()
+        if not db.info.get('workforce_atomic'):
+            db.commit()
     except IntegrityError:
         db.rollback()
         raise HTTPException(409, "Professional record conflict")
@@ -266,7 +267,12 @@ def decide(
     check(row.seq == p.seq)
     if p.state == "Published":
         factory.authorize(db, actor, "talent.review", unit)
-    check(p.state in actions(row, actor, {cap, "review"}))
+    if (row.state == "PendingReview" and row.created_by == actor and
+            p.state in ("Published","Rejected") and request.headers.get("X-Owner-Mandate")):
+        from core.workforce.mandates import authorize as solo
+        solo(db,actor,unit,"talent",identity,p.reason,request.headers["X-Owner-Mandate"])
+    else:
+        check(p.state in actions(row, actor, {cap, "review"}))
     if p.state in ("Published", "PendingReview"):
         verify(
             db,
