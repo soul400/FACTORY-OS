@@ -75,6 +75,60 @@ class Review(b.Strict):
     expected: str | None = None
 
 
+class ProfileApproval(b.Strict):
+    unit_id: b.Word
+    job_code: b.Code
+    model: b.Word
+    reason: str = Field(min_length=5, max_length=500)
+    company_limit: int = Field(gt=0, le=500000)
+    employee_limit: int = Field(gt=0, le=100000)
+    task_limit: int = Field(gt=0, le=4096)
+    rate: int = Field(default=0, ge=0, le=1000000000)
+    company_cost: int = Field(default=0, ge=0, le=1000000000)
+    employee_cost: int = Field(default=0, ge=0, le=1000000000)
+    task_cost: int = Field(default=0, ge=0, le=1000000000)
+
+
+@router.post("/model-lab/profiles")
+def approve_profile(p: ProfileApproval, user=Depends(actor), db=Depends(get_db)):
+    from core.models.profiles import approve
+
+    identity = approve(
+        db, user, p.unit_id, p.job_code, p.model, p.reason, p.model_dump()
+    )
+    db.commit()
+    return {"id": identity}
+
+
+@router.post("/model-lab/profiles/{identity}/revoke")
+def revoke_profile(
+    identity: UUID, p: b.w.Reason, user=Depends(actor), db=Depends(get_db)
+):
+    unit = db.scalar(
+        text("select unit_id from runtime_profiles where id=:id"), dict(id=identity)
+    )
+    b.check(unit, "Unknown profile")
+    b.wf.authorize(db, user, "resources.write", unit)
+    db.execute(
+        text(
+            "insert into runtime_revocations values(:id,:actor,:reason,default) on conflict do nothing"
+        ),
+        dict(id=identity, actor=user, reason=p.reason),
+    )
+    db.commit()
+    return {"revoked": True}
+
+
+@router.get("/model-lab/resources")
+def telemetry(user=Depends(actor)):
+    from core.models.scheduler import resources
+
+    try:
+        return dict(free=resources())
+    except ModelGatewayError:
+        return dict(free=None)
+
+
 @router.get("/model-lab")
 def model_lab(user=Depends(actor), db=Depends(get_db)):
     from core.models.registry import registry, recommendations
@@ -84,7 +138,60 @@ def model_lab(user=Depends(actor), db=Depends(get_db)):
         active = b.wf.active_policy(db)["model_name"]
     except b.wf.ScopeDenied:
         active = None
-    return dict(models=models, active=active, matrix=recommendations(models))
+    from core.models.providers import PROVIDERS
+    from core.models.profiles import defaults
+    from core.models.scheduler import resources
+
+    try:
+        free = resources()
+    except ModelGatewayError:
+        free = None
+    profiles = (
+        db.execute(
+            text(
+                """select p.id,p.unit_id,p.spec,p.job_code,r.profile is null as active,
+        array(select distinct employee_id from employee_revisions where configuration->'runtime'->>'id'=p.id::text) as employees
+        from runtime_profiles p left join runtime_revocations r on r.profile=p.id order by p.created_at desc"""
+            )
+        )
+        .mappings()
+        .all()
+    )
+    usage = (
+        db.execute(
+            text(
+                """select u.profile,u.company,u.employee,u.task,u.reserved,r.model,r.input_tokens,r.output_tokens,
+        r.duration_ms,coalesce(r.amount,u.amount) as cost,coalesce(r.estimated,true) as estimated
+        from runtime_usage u left join runtime_receipts r using(execution) order by u.created_at desc limit 100"""
+            )
+        )
+        .mappings()
+        .all()
+    )
+    return dict(
+        models=models,
+        active=active,
+        matrix=recommendations(models),
+        templates=defaults(),
+        providers=PROVIDERS,
+        bindings=[
+            dict(row)
+            for row in db.execute(
+                text(
+                    """select e.unit_id,e.id as employee,r.id as revision,
+            r.configuration->'agent'->>'model_name' as model,r.configuration->'agent'->>'name' as name,
+            r.configuration->'runtime'->>'id' as profile,j.code as job
+            from manufactured_employees e join employee_revisions r on e.id=r.employee_id
+            join blueprint_revisions b on b.id=r.blueprint_revision_id
+            join job_revisions jr on jr.id=b.job_revision_id join professional_jobs j on j.id=jr.job_id
+            where not e.archived and not exists(select from employee_revisions later where later.previous_id=r.id)"""
+                )
+            ).mappings()
+        ],
+        free=free,
+        profiles=[dict(r) for r in profiles],
+        usage=[dict(r) for r in usage],
+    )
 
 
 @router.get("")

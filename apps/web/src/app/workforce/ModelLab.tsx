@@ -8,7 +8,7 @@ type Model = {
   source: string; status: string; tps: number; tokens: number;
   ram_delta: number; vram_delta: number; roles?: Record<string, Trial>;
 };
-export type Lab = {
+export type Lab = import("./RuntimePanel").Runtime & {
   active: string | null;
   models: Model[];
   matrix: Record<string, { candidates: string[]; excluded: string[] }>;
@@ -19,10 +19,13 @@ const roles: Record<string,string> = {
   Accounting: "المحاسبة", Creative: "الإبداع", Governance: "الحوكمة",
 };
 
-export function ModelLab({ lab, ar, resume }: { lab: Lab; ar: boolean; resume: boolean }) {
+export function ModelLab({ lab, ar, resume, unit }: { lab: Lab; ar: boolean; resume: boolean; unit: string }) {
   const [role, setRole] = useState("CEO");
   const t = (a:string, e:string) => ar ? a : e;
   const result = lab.matrix[role];
+  const [selected,setSelected]=useState("");
+  const profiles=lab.profiles.filter(p=>p.active && p.unit_id===unit);
+  const runtime=profiles.find(p=>p.id===selected);
   return <section className="my-4 space-y-3 rounded-xl border border-teal-200 bg-teal-50 p-4">
     <h3 className="text-lg font-bold">{t("مختبر النماذج","Model laboratory")}</h3>
     <label>{t("مجال الاختبار","Test profile")}{" "}
@@ -53,13 +56,20 @@ export function ModelLab({ lab, ar, resume }: { lab: Lab; ar: boolean; resume: b
         })}</tbody>
       </table>
     </div>
-    <label>{t("نموذج الموظف الجديد","New employee model")}{" "}
+    <p>{t("تتطلب التوصية 75 في المرحلتين وسلامة قرارات الإذن الأربعة ومراجعة الترخيص. لا تعني التوصية اعتماد التشغيل.","Shortlisting requires 75 in both stages, four correct authorization checks and license review. It does not authorize execution.")}</p>
+    <label>{t("ملف تشغيل الوظيفة","Job runtime profile")}{" "}
+      <select name="runtime_id" disabled={resume} value={runtime?.id||""} onChange={e=>setSelected(e.target.value)} className="rounded border p-2">
+        <option value="">{t("المسار المتوافق مع سياسة المصنع","Factory policy compatibility mode")}</option>
+        {profiles.map(p=><option key={p.id} value={p.id}>{p.job_code} · {p.spec.model} · {p.id.slice(0,8)}</option>)}
+      </select>
+    </label>{" "}
+    {!runtime && <label>{t("نموذج الموظف الجديد","New employee model")}{" "}
       <select key={resume ? "locked" : lab.active} disabled={resume} name="selected_model" className="rounded border p-2">
         <option value="">{t("سياسة المصنع","Factory policy")} · {lab.active || "—"}</option>
         {lab.models.map(m=><option key={m.name} value={m.name} disabled={m.name!==lab.active}>{m.name}</option>)}
       </select>
-    </label>
-    <p>{t("الاختيار مقيد بسياسة المصنع النشطة. تغييرها من مقر المصنع قرار مستقل. يبقى نموذج الموظف الحالي مثبتًا.",
-      "Only the active policy is selectable. Policy changes require a separate Factory HQ decision. Existing employees stay pinned.")}</p>
+    </label>}
+    <p>{t("يتطلب الاستثناء ملفًا معتمدًا للوحدة والوظيفة. تغييرها من مقر المصنع قرار مستقل. يبقى نموذج الموظف الحالي مثبتًا.",
+      "An override requires a scoped job approval. Policy changes require a separate Factory HQ decision. Existing employees stay pinned.")}</p>
   </section>;
 }

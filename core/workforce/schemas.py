@@ -135,6 +135,7 @@ class Review(Reason):
 
 
 class EmployeeConfiguration(Strict):
+    runtime_id: str | None = Field(default=None,pattern=r"^[a-f0-9-]{36}$")
     name: str = Field(min_length=2, max_length=150)
     mission: str = Field(min_length=2, max_length=2000)
     personality: str = Field(default="", max_length=1000)

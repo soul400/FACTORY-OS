@@ -1,4 +1,5 @@
 "use client";
+import { RuntimePanel, type Telemetry } from "./RuntimePanel";
 import { ModelLab, type Lab } from "./ModelLab";
 import { useState, useEffect, useCallback } from "react";
 import { AppShell, useLang } from "@/components/AppShell";
@@ -67,6 +68,7 @@ type Plan = {
     estimated_tokens: number;
     planner_tokens: number;
     model: { model_name: string };
+    runtime?: { id: string; spec:{model:string;version:string} };
     demand: {
       company_id: string;
       unit_id: string;
@@ -289,6 +291,14 @@ function AnswerText({ text, ar }: { text: string; ar: boolean }) {
 }
 function Builder() {
   const [lab, setLab] = useState<Lab>();
+  useEffect(()=>{
+    const timer=setInterval(()=>{
+      if(document.hidden) return;
+      request<{free:Telemetry}>("/model-lab/resources").then(({free})=>setLab(old=>old?{...old,free}:old))
+        .catch(()=>setLab(old=>old?{...old,free:null}:old));
+    },15000);
+    return ()=>clearInterval(timer);
+  },[]);
   const ar = useLang().lang === "ar",
     t = (a: string, e: string) => (ar ? a : e),
     label = (key: string) =>
@@ -580,6 +590,7 @@ function Builder() {
           </form>
         </details>
       </section>
+      {lab && <RuntimePanel ar={ar} unit={unit} lab={lab} busy={busy} submit={(path,body)=>run(async()=>{await request(path,body)})}/>}
       <form
         className={card}
         onSubmit={(e) => {
@@ -589,6 +600,7 @@ function Builder() {
             const proposal = await request<Plan>("/plans", {
               company_id: company,
               unit_id: unit,
+              runtime_id: resume ? null : f.get("runtime_id") || null,
               selected_model: resume ? null : f.get("selected_model") || null,
               resume_revision: resume || null,
               requalify: !!resume && f.has("requalify"),
@@ -608,7 +620,7 @@ function Builder() {
           });
         }}
       >
-        {lab && <ModelLab lab={lab} ar={ar} resume={!!resume} />}
+        {lab && <ModelLab key={unit+resume} unit={unit} lab={lab} ar={ar} resume={!!resume} />}
         <h2 className="text-lg font-bold">
           {t(
             "طلب فريق أو استئناف التأهيل",
@@ -700,7 +712,8 @@ function Builder() {
           </h2>
           <p>{plan.body.demand.needs}</p>
           <p>
-            {plan.body.model.model_name} · {plan.body.estimated_tokens}{" "}
+            {plan.body.runtime && <strong className="block">{t("نموذج الموظف","Employee model")} · {plan.body.runtime.spec.model} · {plan.body.runtime.spec.version.slice(0,12)} · {plan.body.runtime.id.slice(0,8)}</strong>}
+            {t("نموذج التخطيط","Planner model")} · {plan.body.model.model_name} · {plan.body.estimated_tokens}{" "}
             {t("رمز تقديري", "estimated tokens")} · {plan.body.planner_tokens}{" "}
             {t("للتخطيط", "planner tokens")}
           </p>

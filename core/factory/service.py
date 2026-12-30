@@ -513,13 +513,15 @@ def validate_reference_uses(db, task):
 def model_policy(db, task, agent):
     if operational_placement_agreement(db, task) is None:
         task_authority(db, task)
+    from core.models.profiles import binding
+    revision=binding(db,task) if getattr(agent,"manufactured",False) else None
     policy = db.get(FactoryModelPolicy, task.company_id)
     if (
         not policy
         or not policy.active
         or policy.provider != "ollama"
         or agent.provider_name != policy.provider
-        or agent.model_name != policy.model
+        or agent.model_name != (revision.configuration["runtime"]["spec"]["model"] if revision else policy.model)
     ):
         raise ScopeDenied("Model policy does not allow pinned model")
     if not policy.configuration_id:

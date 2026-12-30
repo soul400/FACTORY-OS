@@ -316,6 +316,14 @@ def execute_task(db: Session, task: Task, gateway: ModelGateway | None = None) -
         est, cap = reserve_generation(task, limits, system_prompt + "\n" + user_prompt + schema_cost, elapsed=elapsed())
         timeout = min(task.timeout_seconds, max(1, int(limits.max_duration_seconds - task.elapsed_seconds - elapsed())))
         provider, model = agent.provider_name, agent.model_name
+        from core.models import profiles
+        runtime_revision = profiles.binding(db, task) if getattr(agent, "manufactured", False) else None
+        if runtime_revision:
+            spec = profiles.reserve(db, task, execution_id, runtime_revision)
+            structured.update(
+                runtime=spec,
+                cancelled=lambda: profiles.cancelled(task_id, token, generation),
+            )
         model_reservation = reserve_factory(db,task,execution_id,'model',est+cap)
         db.commit()
         response = (gateway or ModelGateway()).generate(
@@ -324,6 +332,7 @@ def execute_task(db: Session, task: Task, gateway: ModelGateway | None = None) -
         )
         task = owned_task(db, task_id, token, generation)
         execution = db.get(AgentExecution, execution_id)
+        cost = profiles.receipt(db, execution_id, response) if runtime_revision else 0
         prompt_tokens = response.prompt_tokens or est
         output_tokens = response.completion_tokens or estimate_tokens(response.content)
         settle_factory(db,model_reservation,task,prompt_tokens+output_tokens,'actual' if response.prompt_tokens and response.completion_tokens else 'estimated',prompt_tokens=prompt_tokens,completion_tokens=output_tokens)
@@ -340,6 +349,7 @@ def execute_task(db: Session, task: Task, gateway: ModelGateway | None = None) -
         task.output_payload = {"text": response.content, "model": response.model, "tool_output": tool_output}
         db.add(ModelUsage(execution_id=execution.id, provider_name=response.provider, model_name=response.model,
                           prompt_tokens=prompt_tokens, completion_tokens=output_tokens, duration_ms=response.duration_ms,
+                          estimated_cost_usd=cost / 1_000_000,
                           usage_source="estimated" if estimate else "actual", estimated_tokens=estimate))
         agent, limits = _check_policy(db, task)
         if (prompt_tokens > limits.max_prompt_tokens or output_tokens > cap or
@@ -385,6 +395,8 @@ def execute_task(db: Session, task: Task, gateway: ModelGateway | None = None) -
             category, retryable = "needs_reconciliation", False
         elif isinstance(exc, BudgetExceeded):
             category, retryable = "budget_exceeded", False
+        elif isinstance(exc, ScopeDenied):
+            category, retryable = "runtime_denied", False
         elif isinstance(exc, RuntimeDenied):
             category, retryable = exc.category, False
         elif isinstance(exc, ModelGatewayError):

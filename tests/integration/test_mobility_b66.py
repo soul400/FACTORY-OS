@@ -816,7 +816,7 @@ def test_binding_migration_preservation_and_refusal(isolated_clients):
     with pytest.raises(DBAPIError, match="Cannot discard audited"):
         command.downgrade(config, "0025_b6_6_extension_gov")
     with SessionLocal() as db:
-        assert db.scalar(text("select version_num from alembic_version")) == "0027_owner_workforce"
+        assert db.scalar(text("select version_num from alembic_version")) == "0028_runtime_profiles"
         assert db.scalar(text("select position_id from mobility_bindings where id=:id"),
                          {"id": ctx["binding"]}) == ctx["position"]
         with pytest.raises(DBAPIError, match="Immutable mobility binding"):

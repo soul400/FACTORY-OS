@@ -457,10 +457,16 @@ def preview(db, actor, unit_id, bp_id, configuration):
         all(limits["max_tokens_per_task"] <= p.token_limit for p in policies),
         "Task token cap exceeds inherited factory policy",
     )
-    model = data.get("model_name", bp.snapshot["model_name"])
-    require(
-        model == bp.snapshot["model_name"], "Employee model exceeds blueprint policy"
-    )
+    runtime = None
+    if data.get("runtime_id"):
+        from core.models.profiles import resolve
+
+        runtime = resolve(
+            db, data["runtime_id"], unit.id, db.get(ProfessionalJob, job.job_id).code
+        )
+    expected = runtime["spec"]["model"] if runtime else bp.snapshot["model_name"]
+    model = data.get("model_name", expected)
+    require(model == expected, "Employee model exceeds blueprint policy")
     instructions = "\n".join(
         [
             data["mission"],
@@ -490,6 +496,7 @@ def preview(db, actor, unit_id, bp_id, configuration):
     }
     result = {
         "agent": agent,
+        **({"runtime": runtime} if runtime else {}),
         "blueprint_digest": bp.digest,
         "job_digest": job.digest,
         "limits": limits,
@@ -570,6 +577,7 @@ def latest_revision(db, employee):
 
 def ensure_idle(db, employee):
     from core.academy.service import ensure_idle as academy_idle
+
     academy_idle(db, employee.agent_id)
     require(
         not db.query(TechnicalValidation)
@@ -586,6 +594,11 @@ def employee_version(
     ensure_idle(db, employee)
     config = preview(db, actor, employee.unit_id, bp_id, configuration)
     old = latest_revision(db, employee)
+    if old.configuration.get("runtime") and not config.get("runtime"):
+        require(
+            restored_from is not None or configuration.model_name is not None,
+            "Explicit choice required to return to blueprint model",
+        )
     agent = db.execute(
         select(Agent).where(Agent.id == employee.agent_id).with_for_update()
     ).scalar_one()
@@ -640,7 +653,21 @@ def current_configuration(db, revision):
         .where(BlueprintRevision.id == revision.blueprint_revision_id)
         .execution_options(populate_existing=True)
     ).scalar_one()
-    check_blueprint(db, bp)
+    job = check_blueprint(db, bp)
+    if pin := revision.configuration.get("runtime"):
+        from core.models.profiles import resolve
+
+        require(
+            pin
+            == resolve(
+                db,
+                pin["id"],
+                revision.unit_id,
+                db.get(ProfessionalJob, job.job_id).code,
+            )
+            and pin["spec"]["model"] == revision.configuration["agent"]["model_name"],
+            "Runtime profile changed",
+        )
     require(
         revision.configuration["blueprint_digest"] == bp.digest, "Blueprint pin changed"
     )
@@ -847,8 +874,13 @@ def start_validation(db, actor, revision, payload):
 
 
 def validation_agent(db, task, live_agent):
-    if not task.foundry_revision_id and getattr(task, "assignment_id", None) and getattr(task, "company_id", None):
+    if (
+        not task.foundry_revision_id
+        and getattr(task, "assignment_id", None)
+        and getattr(task, "company_id", None)
+    ):
         from infrastructure.database.models import PlacementAgreement
+
         ag = (
             db.query(PlacementAgreement)
             .filter(
@@ -916,6 +948,7 @@ def validation_agent(db, task, live_agent):
 def validation_limits(db, task, limits):
     if task.academy_activity_id:
         from core.academy.service import limits as academy_limits
+
         return academy_limits(db, task, limits)
     if task.foundry_revision_id:
         cfg = db.get(EmployeeRevision, task.foundry_revision_id).configuration["limits"]
@@ -929,6 +962,7 @@ def validation_limits(db, task, limits):
 def pinned_reference_ids(db, task):
     if task.academy_activity_id:
         from core.academy.service import reference_ids
+
         return reference_ids(db, task)
     if not task.foundry_revision_id:
         return None
@@ -1138,7 +1172,8 @@ def passport(db, actor, revision):
 
     try:
         from core.academy.service import passport as academy_passport
-        result['academy']=academy_passport(db,actor,revision)
+
+        result["academy"] = academy_passport(db, actor, revision)
     except ScopeDenied:
         pass
     return result
