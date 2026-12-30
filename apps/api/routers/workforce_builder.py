@@ -75,6 +75,18 @@ class Review(b.Strict):
     expected: str | None = None
 
 
+@router.get("/model-lab")
+def model_lab(user=Depends(actor), db=Depends(get_db)):
+    from core.models.registry import registry, recommendations
+
+    models = registry()
+    try:
+        active = b.wf.active_policy(db)["model_name"]
+    except b.wf.ScopeDenied:
+        active = None
+    return dict(models=models, active=active, matrix=recommendations(models))
+
+
 @router.get("")
 def index(user=Depends(actor), db=Depends(get_db)):
     def rows(q):

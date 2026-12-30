@@ -29,3 +29,5 @@ asyncio_mode = "auto"
 [tool.setuptools.packages.find]
 include = ["core*", "apps*", "infrastructure*", "factories*"]
 
+[tool.setuptools.package-data]
+"core.models" = ["measurements.json"]

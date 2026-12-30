@@ -32,6 +32,7 @@ class Strict(BaseModel):
 
 
 class Demand(Strict):
+    selected_model: Word | None = None
     unit_id: Word
     company_id: Word
     business: Word
@@ -95,7 +96,11 @@ def bounds(db, actor, demand):
         ),
         "Resource ceiling exceeded",
     )
-    return wf.active_policy(db)
+    policy = wf.active_policy(db)
+    check(demand.selected_model is None or (
+        not demand.resume_revision and demand.selected_model == policy["model_name"]
+    ), "Selection requires the active policy and a new employee")
+    return policy
 
 
 def pin(db, actor, demand, role, policy):

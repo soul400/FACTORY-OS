@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 import time
-from typing import Any
+from typing import Any, Protocol
 import httpx
 
 from core.config import get_settings
@@ -69,14 +69,31 @@ class OllamaAdapter:
             elapsed = int((time.perf_counter() - start) * 1000)
             return False, elapsed, [], str(exc)
 
-    def chat(self, *, model: str, messages: list[dict[str, str]], timeout_seconds: int = 120, max_output_tokens: int | None = None, schema: dict | None = None) -> ModelResponse:
+    def chat(
+        self,
+        *,
+        model: str,
+        messages: list[dict[str, str]],
+        timeout_seconds: int = 120,
+        max_output_tokens: int | None = None,
+        schema: dict | None = None,
+    ) -> ModelResponse:
         start = time.perf_counter()
         try:
             with httpx.Client(timeout=float(timeout_seconds)) as client:
                 resp = client.post(
                     f"{self.base_url}/api/chat",
-                    json={"model": model, "messages": messages, "stream": False, **({"format": schema} if schema else {}),
-                          **({"options": {"num_predict": max_output_tokens}} if max_output_tokens else {})},
+                    json={
+                        "model": model,
+                        "messages": messages,
+                        "stream": False,
+                        **({"format": schema} if schema else {}),
+                        **(
+                            {"options": {"num_predict": max_output_tokens}}
+                            if max_output_tokens
+                            else {}
+                        ),
+                    },
                 )
                 resp.raise_for_status()
                 data: dict[str, Any] = resp.json()
@@ -95,13 +112,80 @@ class OllamaAdapter:
         )
 
 
+class ChatAdapter(Protocol):
+    def chat(
+        self,
+        *,
+        model: str,
+        messages: list[dict[str, str]],
+        timeout_seconds: int,
+        max_output_tokens: int | None,
+        schema: dict | None = None,
+    ) -> ModelResponse: ...
+
+
+class LocalChatAdapter:
+    """Fixed loopback OpenAI-compatible endpoints, no credentials or redirects."""
+
+    def __init__(self, provider):
+        self.provider = provider
+        self.port = {"lm_studio": 1234, "llama_cpp": 8080}[provider]
+
+    def chat(self, *, model, messages, timeout_seconds, max_output_tokens, schema=None):
+        if schema:
+            raise ModelGatewayError(
+                "Structured output has not been validated on this adapter"
+            )
+        start = time.perf_counter()
+        try:
+            with httpx.Client(trust_env=False, timeout=timeout_seconds) as client:
+                response = (
+                    client.post(
+                        f"http://127.0.0.1:{self.port}/v1/chat/completions",
+                        json=dict(
+                            model=model,
+                            messages=messages,
+                            stream=False,
+                            max_tokens=max_output_tokens or 512,
+                        ),
+                    )
+                    .raise_for_status()
+                    .json()
+                )
+            usage = response["usage"]
+            return ModelResponse(
+                response["choices"][0]["message"]["content"],
+                response["model"],
+                self.provider,
+                usage["prompt_tokens"],
+                usage["completion_tokens"],
+                int((time.perf_counter() - start) * 1000),
+            )
+        except Exception as exc:
+            raise ModelGatewayError("Local chat unavailable") from exc
+
+
 class ModelGateway:
     """Unified provider-independent gateway (local-first)."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        enable_local_lab: bool = False,
+        external_adapter: ChatAdapter | None = None,
+    ) -> None:
         settings = get_settings()
         self.ollama = OllamaAdapter(settings.ollama_base_url)
+        self.adapters: dict[str, ChatAdapter] = {}
+        if enable_local_lab:
+            self.adapters = {
+                name: LocalChatAdapter(name) for name in ("lm_studio", "llama_cpp")
+            }
         self.openai_compat_enabled = settings.openai_compat_enabled
+        # Only trusted composition code can supply a future owner-authorized adapter.
+        # No application route or worker installs one.
+        if self.openai_compat_enabled and external_adapter is not None:
+            self.adapters["openai_compat"] = external_adapter
 
     def list_local_models(self) -> list[ModelInfo]:
         return self.ollama.discover_models()
@@ -127,16 +211,26 @@ class ModelGateway:
         max_output_tokens: int | None = None,
         schema: dict | None = None,
     ) -> ModelResponse:
-        if provider == "ollama":
+        if provider == "ollama" or provider in self.adapters:
             messages = []
             if system_prompt:
                 messages.append({"role": "system", "content": system_prompt})
             messages.append({"role": "user", "content": user_prompt})
-            return self.ollama.chat(model=model, messages=messages, timeout_seconds=timeout_seconds, max_output_tokens=max_output_tokens, **({'schema':schema} if schema else {}))
+            return self.adapters.get(provider, self.ollama).chat(
+                model=model,
+                messages=messages,
+                timeout_seconds=timeout_seconds,
+                max_output_tokens=max_output_tokens,
+                **({"schema": schema} if schema else {}),
+            )
 
         if provider == "openai_compat":
             if not self.openai_compat_enabled:
-                raise ModelGatewayError("External OpenAI-compatible provider is disabled by local-first policy.")
-            raise ModelGatewayError("External OpenAI-compatible adapter is not configured in Phase 1.")
+                raise ModelGatewayError(
+                    "External OpenAI-compatible provider is disabled by local-first policy."
+                )
+            raise ModelGatewayError(
+                "External OpenAI-compatible adapter is not configured."
+            )
 
         raise ModelGatewayError(f"Unsupported model provider '{provider}'.")

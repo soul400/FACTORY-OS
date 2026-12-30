@@ -12,6 +12,7 @@ def exercise(web, api, secret, output):
     account = dict(username="lab-owner", password=secrets.token_urlsafe(32))
     with httpx.Client(base_url=api, trust_env=False, timeout=30) as h:
         assert not h.get("/api/v1/auth/status").json()["configured"]
+        assert h.get("/api/v1/workforce/model-lab").status_code == 401
         h.post(
             "/api/v1/auth/bootstrap", json=dict(account, bootstrap_secret=secret)
         ).raise_for_status()
@@ -37,6 +38,10 @@ def exercise(web, api, secret, output):
         for direction, button in [("rtl", "معاينة الخطة"), ("ltr", "Preview plan")]:
             page.locator("div[dir=" + direction + "] > aside").first.wait_for()
             page.get_by_role("button", name=button).wait_for()
+            picker = page.locator("select[name=selected_model]")
+            picker.wait_for()
+            assert picker.locator("option:disabled").count() == 5
+            assert page.get_by_text("qwen3.5:9b", exact=True).first.is_visible()
             assert not page.locator("main [role=alert]").count()
             assert page.locator("select").first.input_value()
             assert page.locator("select").nth(1).input_value()
