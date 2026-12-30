@@ -1,4 +1,5 @@
 "use client";
+import { ModelLab, type Lab } from "./ModelLab";
 import { useState, useEffect, useCallback } from "react";
 import { AppShell, useLang } from "@/components/AppShell";
 import { apiFetch } from "@/lib/api";
@@ -287,6 +288,7 @@ function AnswerText({ text, ar }: { text: string; ar: boolean }) {
   return <span>{text}</span>;
 }
 function Builder() {
+  const [lab, setLab] = useState<Lab>();
   const ar = useLang().lang === "ar",
     t = (a: string, e: string) => (ar ? a : e),
     label = (key: string) =>
@@ -311,6 +313,7 @@ function Builder() {
   const refresh = useCallback(async () => {
     const data = await request<Catalog>("");
     setCatalog(data);
+    setLab(await request<Lab>("/model-lab"));
   }, []);
   useEffect(() => {
     refresh().catch((e) => setError(e.message));
@@ -586,6 +589,7 @@ function Builder() {
             const proposal = await request<Plan>("/plans", {
               company_id: company,
               unit_id: unit,
+              selected_model: resume ? null : f.get("selected_model") || null,
               resume_revision: resume || null,
               requalify: !!resume && f.has("requalify"),
               business: f.get("business"),
@@ -604,6 +608,7 @@ function Builder() {
           });
         }}
       >
+        {lab && <ModelLab lab={lab} ar={ar} resume={!!resume} />}
         <h2 className="text-lg font-bold">
           {t(
             "طلب فريق أو استئناف التأهيل",
