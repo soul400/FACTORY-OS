@@ -535,7 +535,8 @@ def test_0012_upgrade_preserves_b3_records_and_refuses_populated_downgrade():
 
     before = snapshot()
     command.upgrade(cfg, "head")
-    assert snapshot() == (before | {"mobility_bindings": [], "owner_mandates": [], "workforce_records": [], "workforce_queue": [], "initial_factory_placements": []})
+    assert snapshot() == (before | {"mobility_bindings": [], "owner_mandates": [], "workforce_records": [], "workforce_queue": [], "initial_factory_placements": [],
+        "runtime_profiles": [], "runtime_receipts": [], "runtime_revocations": [], "runtime_usage": []})
     framework = post(
         A + "/definitions",
         dict(
