@@ -104,6 +104,7 @@ def effective_agent(db, task, live_agent, limits=None):
     )
     # The reusable version is administrative configuration, never company memory.
     effective = SimpleNamespace(
+        manufactured=getattr(live_agent,'manufactured',False),
         id=live_agent.id,
         name=live_agent.name,
         role=row.role,

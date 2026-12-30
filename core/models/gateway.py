@@ -38,7 +38,7 @@ class OllamaAdapter:
 
     def discover_models(self) -> list[ModelInfo]:
         try:
-            with httpx.Client(timeout=10.0) as client:
+            with httpx.Client(timeout=10.0, trust_env=False) as client:
                 resp = client.get(f"{self.base_url}/api/tags")
                 resp.raise_for_status()
                 payload = resp.json()
@@ -77,28 +77,86 @@ class OllamaAdapter:
         timeout_seconds: int = 120,
         max_output_tokens: int | None = None,
         schema: dict | None = None,
+        runtime=None,
+        cancelled=lambda: False,
     ) -> ModelResponse:
+        from core.models.scheduler import lease, verify, capacity, monitored_chat
+        from urllib.parse import urlparse
+        from json import dumps
+
         start = time.perf_counter()
+        if urlparse(self.base_url).hostname not in {"localhost", "127.0.0.1", "::1"}:
+            raise ModelGatewayError("Loopback Ollama only")
+        options = {"num_predict": max_output_tokens} if max_output_tokens else {}
+        payload = dict(
+            model=model, messages=messages, stream=False, keep_alive=0, options=options
+        )
+        if schema:
+            payload["format"] = schema
+        if runtime:
+            timeout_seconds = min(timeout_seconds, runtime["timeout"])
+            # Upper bound for UTF-8 byte tokenizers with message/template overhead.
+            size = 128 + len(dumps([messages, schema], ensure_ascii=False).encode())
+            cap = min(
+                max_output_tokens or runtime["output_limit"],
+                runtime["output_limit"],
+                runtime["available"] - size,
+            )
+            if (
+                size > runtime["input_limit"]
+                or cap <= 0
+                or size + cap > runtime["context"]
+            ):
+                raise ModelGatewayError("Profile token ceiling")
+            options.update(
+                num_ctx=runtime["context"],
+                num_thread=runtime["threads"],
+                num_gpu=runtime["gpu_layers"],
+                num_predict=cap,
+            )
+            if model.startswith("qwen3.5"):
+                payload["think"] = runtime["think"]
         try:
-            with httpx.Client(timeout=float(timeout_seconds)) as client:
-                resp = client.post(
-                    f"{self.base_url}/api/chat",
-                    json={
-                        "model": model,
-                        "messages": messages,
-                        "stream": False,
-                        **({"format": schema} if schema else {}),
-                        **(
-                            {"options": {"num_predict": max_output_tokens}}
-                            if max_output_tokens
-                            else {}
-                        ),
-                    },
+            with (
+                lease(timeout_seconds, cancelled) as deadline,
+                httpx.Client(timeout=6, trust_env=False) as client,
+            ):
+                verify(client, self.base_url, runtime, model)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or cancelled():
+                    raise ModelGatewayError("Cancelled before dispatch")
+                data = (
+                    monitored_chat(
+                        client, self.base_url, payload, deadline, runtime, cancelled
+                    )
+                    if runtime
+                    else (
+                        client.post(
+                            f"{self.base_url}/api/chat", json=payload, timeout=remaining
+                        )
+                        .raise_for_status()
+                        .json()
+                    )
                 )
-                resp.raise_for_status()
-                data: dict[str, Any] = resp.json()
+                if (
+                    time.monotonic() > deadline
+                    or cancelled()
+                    or data.get("model") != model
+                ):
+                    raise ModelGatewayError("Late, cancelled or unpinned response")
+                if runtime:
+                    i, o = data.get("prompt_eval_count", 0), data.get("eval_count", 0)
+                    if not (
+                        0 < i <= runtime["input_limit"]
+                        and 0 < o <= cap
+                        and i + o <= runtime["available"]
+                    ):
+                        raise ModelGatewayError("Unverified runtime metering")
+                    capacity(runtime, True)
+        except ModelGatewayError:
+            raise
         except Exception as exc:
-            raise ModelGatewayError(f"Ollama chat failed for '{model}': {exc}") from exc
+            raise ModelGatewayError("Local inference unavailable") from exc
 
         elapsed = int((time.perf_counter() - start) * 1000)
         message = data.get("message") or {}
@@ -138,7 +196,12 @@ class LocalChatAdapter:
             )
         start = time.perf_counter()
         try:
-            with httpx.Client(trust_env=False, timeout=timeout_seconds) as client:
+            from core.models.scheduler import lease
+
+            with (
+                lease(timeout_seconds),
+                httpx.Client(trust_env=False, timeout=timeout_seconds) as client,
+            ):
                 response = (
                     client.post(
                         f"http://127.0.0.1:{self.port}/v1/chat/completions",
@@ -184,7 +247,11 @@ class ModelGateway:
         self.openai_compat_enabled = settings.openai_compat_enabled
         # Only trusted composition code can supply a future owner-authorized adapter.
         # No application route or worker installs one.
-        if self.openai_compat_enabled and external_adapter is not None:
+        if (
+            settings.app_env == "test"
+            and self.openai_compat_enabled
+            and external_adapter is not None
+        ):
             self.adapters["openai_compat"] = external_adapter
 
     def list_local_models(self) -> list[ModelInfo]:
@@ -210,7 +277,11 @@ class ModelGateway:
         timeout_seconds: int = 120,
         max_output_tokens: int | None = None,
         schema: dict | None = None,
+        runtime=None,
+        cancelled=lambda: False,
     ) -> ModelResponse:
+        if runtime and provider != "ollama":
+            raise ModelGatewayError("Local profile required")
         if provider == "ollama" or provider in self.adapters:
             messages = []
             if system_prompt:
@@ -222,6 +293,7 @@ class ModelGateway:
                 timeout_seconds=timeout_seconds,
                 max_output_tokens=max_output_tokens,
                 **({"schema": schema} if schema else {}),
+                **({"runtime": runtime, "cancelled": cancelled} if runtime else {}),
             )
 
         if provider == "openai_compat":

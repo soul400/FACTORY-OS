@@ -38,10 +38,14 @@ def exercise(web, api, secret, output):
         for direction, button in [("rtl", "معاينة الخطة"), ("ltr", "Preview plan")]:
             page.locator("div[dir=" + direction + "] > aside").first.wait_for()
             page.get_by_role("button", name=button).wait_for()
+            page.locator("select[name=runtime_id]").wait_for()
+            assert page.get_by_text("lm_studio", exact=False).first.is_visible()
             picker = page.locator("select[name=selected_model]")
             picker.wait_for()
             assert picker.locator("option:disabled").count() == 5
-            assert page.get_by_text("qwen3.5:9b", exact=True).first.is_visible()
+            assert page.get_by_role("link", name="qwen3.5:9b", exact=True).is_visible()
+            assert page.locator("select[name=runtime_id] option").count() == 1
+            assert page.locator("input[name=task_cost]").count() == 1
             assert not page.locator("main [role=alert]").count()
             assert page.locator("select").first.input_value()
             assert page.locator("select").nth(1).input_value()

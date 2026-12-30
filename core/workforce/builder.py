@@ -32,6 +32,7 @@ class Strict(BaseModel):
 
 
 class Demand(Strict):
+    runtime_id: str | None = Field(default=None, pattern=r"^[a-f0-9-]{36}$")
     selected_model: Word | None = None
     unit_id: Word
     company_id: Word
@@ -96,14 +97,27 @@ def bounds(db, actor, demand):
         ),
         "Resource ceiling exceeded",
     )
+    check(
+        not getattr(demand, "runtime_id", None)
+        or (not demand.resume_revision and not demand.selected_model),
+        "Profile applies only to new employees",
+    )
     policy = wf.active_policy(db)
-    check(demand.selected_model is None or (
-        not demand.resume_revision and demand.selected_model == policy["model_name"]
-    ), "Selection requires the active policy and a new employee")
+    check(
+        demand.selected_model is None
+        or (
+            not demand.resume_revision and demand.selected_model == policy["model_name"]
+        ),
+        "Selection requires the active policy and a new employee",
+    )
     return policy
 
 
 def pin(db, actor, demand, role, policy):
+    if demand.runtime_id:
+        from core.models.profiles import resolve
+
+        resolve(db, demand.runtime_id, demand.unit_id, role.code)
     u = demand.unit_id
     family = db.query(JobFamily).filter_by(unit_id=u, code=role.family).first()
     job = db.query(ProfessionalJob).filter_by(unit_id=u, code=role.code).first()
@@ -325,6 +339,16 @@ def preview(db, actor, d):
         schema = Proposal.model_json_schema()
         properties = schema["$defs"]["Role"]["properties"]
         properties["department"] = {"type": "string", "enum": d.departments}
+        if d.runtime_id:
+            code = db.scalar(
+                text(
+                    """select job_code from runtime_profiles p where id=:id and unit_id=:unit
+                and not exists(select from runtime_revocations where profile=p.id)"""
+                ),
+                dict(id=d.runtime_id, unit=d.unit_id),
+            )
+            check(code, "Unapproved runtime profile")
+            properties["code"] = {"type": "string", "enum": [code]}
         properties["count"]["maximum"] = d.count
         schema["properties"]["roles"]["maxItems"] = min(d.count, 50)
         limit = min(4096, d.tokens // 2)
@@ -430,11 +454,17 @@ def preview(db, actor, d):
     from core.factory.models import FactoryPrice
     from infrastructure.database.models import utcnow
 
+    runtime = rev.configuration.get("runtime") if d.resume_revision else None
+    if d.runtime_id:
+        from core.models.profiles import resolve
+
+        runtime = resolve(db, d.runtime_id, d.unit_id, proposal.roles[0].code)
     price = (
         db.query(FactoryPrice)
         .filter(
             FactoryPrice.provider == "ollama",
-            FactoryPrice.model == policy["model_name"],
+            FactoryPrice.model
+            == (runtime["spec"]["model"] if runtime else policy["model_name"]),
             FactoryPrice.valid_from <= utcnow(),
         )
         .order_by(FactoryPrice.valid_from.desc(), FactoryPrice.id)
@@ -461,6 +491,7 @@ def preview(db, actor, d):
             demand=d.model_dump(),
             roles=rows,
             model=policy,
+            **({"runtime": runtime} if runtime else {}),
             cost=cost,
             technical=technical,
             estimated_tokens=estimate,
@@ -635,6 +666,7 @@ def library(db, p, s, d):
                 unit_id=p.unit_id,
                 blueprint_revision_id=br.id,
                 configuration=w.EmployeeConfiguration(
+                    runtime_id=d.runtime_id,
                     name=role.name_en[:110]
                     + " "
                     + str(p.id)[:8]

@@ -675,3 +675,70 @@ def test_0011_upgrade_preserves_all_0010_rows_without_adoption():
         assert db.query(Agent).count() == 1 and not db.query(Agent).one().manufactured
         assert db.query(ManufacturedEmployee).count() == 0
         assert db.query(JobFamily).count() == 0
+
+
+def test_runtime_profile_binding_and_revocation():
+    _, units = setup()
+    unit = units[0]["id"]
+    _, _, bp, _ = catalog(unit)
+    url = "/api/v1/workforce/model-lab"
+    body = dict(
+        unit_id=unit,
+        job_code="neutral-analyst",
+        model="qwen3.5:9b",
+        reason="Synthetic isolated scope",
+        company_limit=8000,
+        employee_limit=6000,
+        task_limit=4096,
+        rate=2,
+        company_cost=20000,
+        employee_cost=10000,
+        task_cost=8192,
+    )
+    assert client.post(
+        url + "/profiles", json=dict(body, model="external")
+    ).status_code in (403, 409)
+    profile = post(url + "/profiles", body)["id"]
+
+    def make(identity):
+        return client.post(
+            B + "/employees",
+            json=dict(
+                unit_id=unit,
+                blueprint_revision_id=bp["revision"]["id"],
+                configuration=dict(
+                    name="Local analyst",
+                    mission="Synthetic test only",
+                    runtime_id=identity,
+                ),
+            ),
+        )
+
+    other = post(url + "/profiles", dict(body, unit_id=units[1]["id"]))["id"]
+    assert make(other).status_code in (403, 409)
+    assert make(
+        post(url + "/profiles", dict(body, job_code="different"))["id"]
+    ).status_code in (403, 409)
+    employee = make(profile).json()
+    prepare(employee)
+    assert run_once("runtime-profile")
+    lab = client.get(url).json()
+    assert lab["active"] == "qwen2.5:3b"
+    assert lab["usage"][0]["model"] == "qwen3.5:9b"
+    assert lab["usage"][0]["input_tokens"] == 12
+    assert lab["usage"][0]["cost"] == 32 and lab["usage"][0]["estimated"]
+    with SessionLocal() as db:
+        assert db.query(ModelUsage).one().estimated_cost_usd == pytest.approx(
+            32 / 1_000_000
+        )
+    with pytest.raises(IntegrityError), engine.begin() as connection:
+        connection.execute(
+            text("update runtime_profiles set reason='tamper' where id=:id"),
+            dict(id=profile),
+        )
+    with pytest.raises(IntegrityError), engine.begin() as connection:
+        connection.execute(text("delete from runtime_receipts"))
+    # Existing assignments and scores remain auditable after revocation.
+    post(url + "/profiles/" + profile + "/revoke", {"reason": "End of isolated test"})
+    assert make(profile).status_code in (403, 409)
+    assert client.get(url).json()["usage"] == lab["usage"]

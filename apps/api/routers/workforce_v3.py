@@ -408,6 +408,7 @@ def restore(identity: str, payload: RestoreInput, request: Request, db=Depends(g
         goals=agent["goals"],
         professional_instructions=cfg["professional_instructions"],
         model_name=agent["model_name"],
+        runtime_id=cfg.get("runtime",{}).get("id"),
         allowed_tools=agent["allowed_tools"],
         permission_classes=agent["permission_classes"],
         limits=Limits(**cfg["limits"]),
