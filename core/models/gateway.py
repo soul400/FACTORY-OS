@@ -82,7 +82,7 @@ class OllamaAdapter:
     ) -> ModelResponse:
         from core.models.scheduler import lease, verify, capacity, monitored_chat
         from urllib.parse import urlparse
-        from json import dumps
+        from core.models.accounting import count
 
         start = time.perf_counter()
         if urlparse(self.base_url).hostname not in {"localhost", "127.0.0.1", "::1"}:
@@ -95,16 +95,17 @@ class OllamaAdapter:
             payload["format"] = schema
         if runtime:
             timeout_seconds = min(timeout_seconds, runtime["timeout"])
-            # Upper bound for UTF-8 byte tokenizers with message/template overhead.
-            size = 128 + len(dumps([messages, schema], ensure_ascii=False).encode())
+            # Structured format is an Ollama decoding grammar, not a message.
+            size = count(runtime, messages, self.base_url)
+            payload["truncate"] = False
             cap = min(
                 max_output_tokens or runtime["output_limit"],
                 runtime["output_limit"],
-                runtime["available"] - size,
             )
             if (
                 size > runtime["input_limit"]
                 or cap <= 0
+                or size + cap > min(runtime["available"], runtime["task_limit"])
                 or size + cap > runtime["context"]
             ):
                 raise ModelGatewayError("Profile token ceiling")
@@ -147,7 +148,7 @@ class OllamaAdapter:
                 if runtime:
                     i, o = data.get("prompt_eval_count", 0), data.get("eval_count", 0)
                     if not (
-                        0 < i <= runtime["input_limit"]
+                        0 < i == size <= runtime["input_limit"]
                         and 0 < o <= cap
                         and i + o <= runtime["available"]
                     ):

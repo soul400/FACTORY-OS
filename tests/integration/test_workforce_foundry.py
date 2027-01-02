@@ -677,7 +677,9 @@ def test_0011_upgrade_preserves_all_0010_rows_without_adoption():
         assert db.query(JobFamily).count() == 0
 
 
-def test_runtime_profile_binding_and_revocation():
+def test_runtime_profile_binding_and_revocation(monkeypatch):
+    # The existing transport fixture reports 12 synthetic input tokens.
+    monkeypatch.setattr("core.models.accounting.count", lambda spec, messages: 12)
     _, units = setup()
     unit = units[0]["id"]
     _, _, bp, _ = catalog(unit)

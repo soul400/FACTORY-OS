@@ -576,6 +576,53 @@ def test_rashid_resume_preserves_previous_technical_evidence(monkeypatch):
         assert not db.scalar(text("select count(*) from placement_agreements"))
 
 
+def test_token_gate_rechecks_preview_before_approval(monkeypatch):
+    demand = setup(monkeypatch)
+    profile = foundry.post(url + "/model-lab/profiles", dict(
+        unit_id=demand["unit_id"], job_code="neutral-analyst", model="qwen3.5:9b",
+        reason="Synthetic token gate", company_limit=500000, employee_limit=100000, task_limit=4096,
+    ))
+    plan = foundry.post(url + "/plans", dict(demand, runtime_id=profile["id"]))
+    path = url + "/plans/" + plan["id"]
+    size = 300
+    monkeypatch.setattr("core.workforce.preflight.counter", lambda spec: lambda messages: size)
+    report = client.get(path).json()["preflight"]
+    assert report["ok"] and len(report["rows"]) == 3 and report["balance"] == 100000
+    decision = dict(action="Approve", digest=plan["digest"], reason="Review synthetic plan")
+    size = 3073
+    assert client.post(path + "/0", json=decision).status_code == 409
+    blocked = client.get(path).json()
+    assert not blocked["slots"] and not blocked["preflight"]["ok"]
+    size = 300
+    foundry.post(path + "/0", decision)
+    assert len(client.get(path).json()["slots"]) == 1
+
+
+def test_profile_resume_uses_settled_usage(monkeypatch):
+    demand = setup(monkeypatch)
+    profile = foundry.post(url + "/model-lab/profiles", dict(
+        unit_id=demand["unit_id"], job_code="neutral-analyst", model="qwen3.5:9b",
+        reason="Test an existing revision", company_limit=500000, employee_limit=100000, task_limit=4096,
+    ))
+    with SessionLocal() as db:
+        blueprint = db.query(b.BlueprintRevision).one().id
+    employee = foundry.post(foundry.B + "/employees",dict(
+        unit_id=demand["unit_id"],blueprint_revision_id=blueprint,
+        configuration=dict(name="Test analyst",mission="Synthetic analysis",runtime_id=profile["id"])))
+    monkeypatch.setattr("core.models.accounting.count",lambda *args:343)
+    monkeypatch.setattr(b.ModelGateway,"generate",lambda self,**kw:ModelResponse(
+        "Neutral result",kw["model"],"ollama",343,55,1))
+    foundry.prepare(employee)
+    assert run_once("test-profile-resume")
+    plan = foundry.post(url + "/plans",dict(demand,resume_revision=employee["revision"]["id"]))
+    path = url + "/plans/" + plan["id"]
+    monkeypatch.setattr("core.workforce.preflight.counter", lambda spec: lambda messages: 300)
+    report = client.get(path).json()["preflight"]
+    assert report["ok"] and report["balance"] == 99602
+    assert plan["body"]["planner_tokens"] == 0
+    assert client.get(url + "/model-lab").json()["usage"][0]["reserved"] == 4096
+
+
 def test_invalid_model_cannot_grant_rights(monkeypatch):
     d = setup(monkeypatch)
     monkeypatch.setattr(

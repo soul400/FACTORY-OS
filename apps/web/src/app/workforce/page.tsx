@@ -58,7 +58,9 @@ type Line = {
   new: string[];
   pins: { blueprint: string; assessment?: string };
 };
+type TokenReport = {ok:boolean; balance?:number; error?:string; rows:{case:string; input:number; output:number; context:number; error?:string}[]};
 type Plan = {
+  preflight?:TokenReport;
   id: string;
   digest: string;
   body: {
@@ -329,8 +331,8 @@ function Builder() {
     refresh().catch((e) => setError(e.message));
   }, [refresh]);
   const load = useCallback(async (id: string) => {
-    const data = await request<{ plan: Plan; slots: Slot[] }>("/plans/" + id);
-    setPlan(data.plan);
+    const data = await request<{ plan: Plan; slots: Slot[]; preflight?:TokenReport }>("/plans/" + id);
+    setPlan({...data.plan,preflight:data.preflight});
     setSlots(data.slots);
     setCompany(data.plan.body.demand.company_id);
     setUnit(data.plan.body.demand.unit_id);
@@ -615,7 +617,7 @@ function Builder() {
               gpu_slots: Number(f.get("gpu_slots")),
               autonomy: f.get("autonomy"),
             });
-            setPlan(proposal);
+            await load(proposal.id);
             setSlots([]);
           });
         }}
@@ -717,6 +719,12 @@ function Builder() {
             {t("رمز تقديري", "estimated tokens")} · {plan.body.planner_tokens}{" "}
             {t("للتخطيط", "planner tokens")}
           </p>
+          {plan.preflight && <section aria-live="polite">
+            <h3>{t("فحص الرموز قبل الاعتماد","Token preflight")} · {t("الرصيد","Balance")} {plan.preflight.balance ?? "—"}</h3>
+            {plan.preflight.error && <p role="alert">{plan.preflight.error}</p>}
+            <table><thead><tr>{[t("الحالة","Case"),t("الإدخال","Input"),t("الإخراج","Output"),t("السياق","Context"),t("النتيجة","Result")].map(h=><th key={h}>{h}</th>)}</tr></thead>
+            <tbody>{plan.preflight.rows.map((r,i)=><tr key={i}><td>{r.case}</td><td>{r.input}</td><td>{r.output}</td><td>{r.context}</td><td>{r.error ?? "✓"}</td></tr>)}</tbody></table>
+          </section>}
           {plan.body.technical && (
             <p>
               {t(
@@ -806,7 +814,7 @@ function Builder() {
           {!slots.length && (
             <button
               className={btn}
-              disabled={busy || reason.trim().length < 5}
+              disabled={busy || reason.trim().length < 5 || (!!plan.body.runtime && !plan.preflight?.ok)}
               onClick={() => action("Approve")}
             >
               {label("Approve")}

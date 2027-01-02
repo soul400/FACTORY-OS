@@ -268,7 +268,9 @@ def preview(p: b.Demand, user=Depends(actor), db=Depends(get_db)):
 @router.get("/plans/{identity}")
 def details(identity: UUID, user=Depends(actor), db=Depends(get_db)):
     p = b.plan(db, user, identity)
+    from core.workforce.preflight import report
     return dict(
+        preflight=report(db, p),
         plan=dict(p),
         slots=[
             dict(x, expected=b.wf.digest([x.stage, x.details]))

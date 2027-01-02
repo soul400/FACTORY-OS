@@ -21,12 +21,14 @@ class BudgetLimits:
     def from_row(cls, row):
         return cls(**{k: getattr(row, k) for k in cls.__dataclass_fields__}) if row else cls()
 
-def reserve_generation(task, limits, prompt, *, elapsed=0):
+def reserve_generation(task, limits, prompt, *, elapsed=0, measured=None):
     if task.iterations >= limits.max_iterations:
         raise BudgetExceeded("Maximum iterations exceeded")
     if task.elapsed_seconds + elapsed >= limits.max_duration_seconds:
         raise BudgetExceeded("Maximum duration exceeded")
-    estimated = estimate_tokens(prompt)
+    estimated = estimate_tokens(prompt) if measured is None else measured
+    if estimated <= 0:
+        raise BudgetExceeded('Invalid token count')
     remaining = limits.max_tokens_per_task - task.cumulative_prompt_tokens - task.cumulative_completion_tokens - task.reserved_tokens
     if estimated > limits.max_prompt_tokens or remaining <= estimated:
         raise BudgetExceeded("Prompt or cumulative token budget exceeded")

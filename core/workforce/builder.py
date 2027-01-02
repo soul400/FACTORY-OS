@@ -515,6 +515,33 @@ def plan(db, actor, identity):
     return row
 
 
+def planned_course(db, d, role, s):
+    remedy = ""
+    if d.requalify:
+        old = db.get(AcademyEnrollment, s["previous"][-1])
+        old_framework = db.get(
+            AcademyRevision,
+            db.get(AcademyRevision, old.program_id).framework_id,
+        )
+        missing = {x["code"] for x in academy.gaps(db, old) if not x["passed"]}
+        missed = [
+            x["description"]
+            for x in old_framework.snapshot["competencies"]
+            if x["code"] in missing
+        ]
+        remedy = (
+            "Corrective rehearsal: "
+            + ", ".join(missed)
+            + "; demonstrate the calculation and justify each decision."
+        )
+    return pro.curriculum(
+        role,
+        len(s.get("previous", [])),
+        s.get("case_context") or d.context or (d.business + " · " + role.exam),
+        remedy,
+    )
+
+
 def approve(db, actor, identity, digest, reason):
     owner(db, actor)
     p = plan(db, actor, identity)
@@ -527,6 +554,10 @@ def approve(db, actor, identity, digest, reason):
     d = Demand.model_validate(p.body["demand"])
     policy = bounds(db, actor, d)
     check(policy == p.body["model"], "Model changed")
+    from core.workforce.preflight import report
+    result = report(db, p)
+    if result:
+        check(result["ok"], result["error"] or "Preflight failed")
     record(
         db,
         actor,
@@ -722,30 +753,7 @@ def library(db, p, s, d):
         )
         if not item:
 
-            remedy = ""
-            if d.requalify:
-                old = db.get(AcademyEnrollment, s["previous"][-1])
-                old_framework = db.get(
-                    AcademyRevision,
-                    db.get(AcademyRevision, old.program_id).framework_id,
-                )
-                missing = {x["code"] for x in academy.gaps(db, old) if not x["passed"]}
-                missed = [
-                    x["description"]
-                    for x in old_framework.snapshot["competencies"]
-                    if x["code"] in missing
-                ]
-                remedy = (
-                    "Corrective rehearsal: "
-                    + ", ".join(missed)
-                    + "; demonstrate the calculation and justify each decision."
-                )
-            course = pro.curriculum(
-                role,
-                len(s.get("previous", [])),
-                s.get("case_context") or d.context or (d.business + " · " + role.exam),
-                remedy,
-            )
+            course = planned_course(db, d, role, s)
             if key == "framework":
                 spec = dict(competencies=course["competencies"])
             elif key == "program":

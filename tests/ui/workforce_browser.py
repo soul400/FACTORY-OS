@@ -54,4 +54,61 @@ def exercise(web, api, secret, output):
                 full_page=True,
             )
             page.locator("aside button").first.click()
+        # Authenticated UI fixture only. The isolated API gate has its own DB test.
+        preview = dict(
+            id="token-preview",
+            digest="d" * 64,
+            body=dict(
+                demand=dict(
+                    company_id=page.locator("select").first.input_value(),
+                    unit_id=page.locator("select").nth(1).input_value(),
+                    tokens=50000,
+                    count=1,
+                    gpu_slots=1,
+                    concurrency=1,
+                    needs="Analysis",
+                ),
+                runtime=dict(
+                    id="test-profile", spec=dict(model="qwen3.5:9b", version="f" * 64)
+                ),
+                model=dict(model_name="qwen2.5:3b"),
+                roles=[],
+                estimated_tokens=4096,
+                planner_tokens=12,
+            ),
+        )
+        blocked = dict(
+            ok=False,
+            balance=9000,
+            error="Input limit / تجاوز الإدخال",
+            rows=[
+                dict(
+                    case="pro-0",
+                    input=3073,
+                    output=1024,
+                    context=4097,
+                    error="Input limit / تجاوز الإدخال",
+                )
+            ],
+        )
+        page.route(
+            "**/api/v1/workforce/plans", lambda route: route.fulfill(json=preview)
+        )
+        page.route(
+            "**/api/v1/workforce/plans/token-preview",
+            lambda route: route.fulfill(
+                json=dict(plan=preview, slots=[], preflight=blocked)
+            ),
+        )
+        page.get_by_role("button", name="معاينة الخطة").click()
+        for title in ("فحص الرموز قبل الاعتماد", "Token preflight"):
+            page.get_by_text(title, exact=False).wait_for(timeout=10000)
+            section = page.locator('section[aria-live="polite"]').filter(
+                has_text="pro-0"
+            )
+            assert "4097" in section.inner_text()
+            parent = section.locator("..")
+            parent.locator("input[minlength='5']").first.fill("owner review")
+            assert parent.locator("button").first.is_disabled()
+            page.locator("aside button").first.click()
         browser.close()
