@@ -313,11 +313,18 @@ def execute_task(db: Session, task: Task, gateway: ModelGateway | None = None) -
                 import json as schema_json
                 structured["schema"] = response_schema()
                 schema_cost = schema_json.dumps(structured["schema"])
-        est, cap = reserve_generation(task, limits, system_prompt + "\n" + user_prompt + schema_cost, elapsed=elapsed())
+        from core.models import profiles
+        from core.models.accounting import count
+        runtime_revision = profiles.binding(db, task) if getattr(agent, "manufactured", False) else None
+        measured = None
+        if runtime_revision:
+            measured = count(runtime_revision.configuration["runtime"]["spec"], [
+                dict(role="system", content=system_prompt), dict(role="user", content=user_prompt)
+            ])
+        est, cap = reserve_generation(task, limits, system_prompt + "\n" + user_prompt + schema_cost,
+                                      elapsed=elapsed(), measured=measured)
         timeout = min(task.timeout_seconds, max(1, int(limits.max_duration_seconds - task.elapsed_seconds - elapsed())))
         provider, model = agent.provider_name, agent.model_name
-        from core.models import profiles
-        runtime_revision = profiles.binding(db, task) if getattr(agent, "manufactured", False) else None
         if runtime_revision:
             spec = profiles.reserve(db, task, execution_id, runtime_revision)
             structured.update(

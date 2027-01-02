@@ -79,9 +79,11 @@ def test_cloud_only_offline(provider):
     assert result.content == "ok" and result.completion_tokens == 2
 
 
-def test_profile_prevents_overrun():
+def test_profile_prevents_overrun(monkeypatch):
+    # A repeated letter can compress below the ceiling. Digits split individually.
+    monkeypatch.setattr("core.models.accounting.count",lambda spec,messages,url: 13 + len(messages[-1]["content"]))
     spec = defaults()["qwen3.5:9b"]
-    for available, prompt in ((20, "test"), (4096, "x" * 4000)):
+    for available, prompt in ((20, "test"), (4096, "1" * 4000)):
         with pytest.raises(ModelGatewayError, match="ceiling"):
             ModelGateway().generate(
                 provider="ollama",
@@ -123,6 +125,7 @@ def test_serial_profiles_and_pinned_options(monkeypatch):
 
     seen = []
     tags = defaults()
+    monkeypatch.setattr("core.models.accounting.count",lambda spec,messages,url: 10)
 
     def transport(request):
         if request.url.path == "/api/ps":
@@ -165,6 +168,7 @@ def test_serial_profiles_and_pinned_options(monkeypatch):
             runtime=dict(spec, available=4096),
             max_output_tokens=32,
         )
+    assert all(x["truncate"] is False for x in seen)
     assert [x["model"] for x in seen] == list(tags)
     assert seen[-1]["think"] is False and seen[-1]["options"]["num_gpu"] == 15
     assert all(x["keep_alive"] == 0 and x["options"]["num_predict"] == 32 for x in seen)
